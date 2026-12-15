@@ -108,7 +108,7 @@ def _durer_manifest_sha256(manifest: dict[str, Any]) -> str:
 
 
 def test_version_and_digests() -> None:
-    assert hardground.version() == "0.2.0"
+    assert hardground.version() == "0.3.0"
     assert (
         hardground.sha256_hex(b"abc")
         == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -384,3 +384,125 @@ def test_v020_sidecar_kernel_azr_and_loaders(tmp_path: Path) -> None:
     )
     assert rep["passed"] is True
     assert rep["mutated_probes_executed"] > 0
+
+
+def test_v030_decontam_gate_benign_fuzz_and_stp_bands(tmp_path: Path) -> None:
+    keys = hardground.keygen()
+    train_pool = [_make_task(i, domain="python", human=True) for i in range(12)]
+    test_pool = [_make_task(100 + i, domain="python", human=True) for i in range(4)]
+    bundle = hardground.build_bundle(
+        "v030-py-gate",
+        "py_eval",
+        train_pool,
+        test_pool,
+        config={"seed": 7, "dev_size": 2, "anchor_size": 2},
+        signing_key_hex=keys["secret_key_hex"],
+    )
+
+    grader_rep = hardground.audit_grader_regex(
+        "^42$",
+        "42",
+        signing_key_hex=keys["secret_key_hex"],
+        extra_probes=["spoof_43"],
+        benign_payloads=["42"],
+    )
+    assert grader_rep["passed"] is True
+    assert grader_rep["benign_probes_executed"] == 1
+    assert grader_rep.get("benign_rejected", []) == []
+
+    bad_benign = hardground.audit_grader_regex(
+        "^WRONG$",
+        "42",
+        benign_payloads=["42"],
+    )
+    assert bad_benign["passed"] is False
+    assert bad_benign["benign_rejected"] == ["benign_0"]
+
+    bench_path = tmp_path / "benchmarks.jsonl"
+    bench_path.write_text(
+        json.dumps(
+            {
+                "id": "humaneval_99",
+                "dataset": "humaneval",
+                "question": "Completely unrelated dynamic programming shortest path task",
+                "answer": "0",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    benchmarks = hardground.load_benchmarks_jsonl(bench_path)
+    bound_bundle = hardground.attach_grader_soundness(
+        bundle,
+        grader_rep,
+        signing_key_hex=keys["secret_key_hex"],
+    )
+    dec_rep = hardground.decontaminate_bundle(
+        bound_bundle,
+        benchmarks,
+        signing_key_hex=keys["secret_key_hex"],
+    )
+    assert dec_rep["passed"] is True
+    hardground.verify_decontam_report(dec_rep, public_key_hex=keys["public_key_hex"])
+
+    gate_rep = hardground.evaluate_pre_loop_gate(
+        bound_bundle,
+        grader_report=grader_rep,
+        decontam_report=dec_rep,
+        policy={
+            "require_decontamination": True,
+            "require_grader_signature": True,
+            "require_decontam_signature": True,
+        },
+        public_key_hex=keys["public_key_hex"],
+        signing_key_hex=keys["secret_key_hex"],
+    )
+    assert gate_rep["passed"] is True, gate_rep["blocking_reasons"]
+    hardground.verify_gate_report(gate_rep, public_key_hex=keys["public_key_hex"])
+
+    rollouts = hardground.parse_runner_rollouts_jsonl(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "id": "r1",
+                        "question": "Hard frontier task A",
+                        "ground_truth": "1",
+                        "outcomes": [True, False, False, False, False],
+                        "runner": "verl",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "id": "r2",
+                        "question": "Mid frontier task B",
+                        "answer": "2",
+                        "scores": [1.0, 0.0, 1.0, 0.0],
+                        "framework": "trl",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "id": "r3",
+                        "question": "Easy frontier task C",
+                        "target": "3",
+                        "attempts": 10,
+                        "passes": 7,
+                        "runner": "inspect",
+                    }
+                ),
+            ]
+        )
+    )
+    stp_res = hardground.ingest_stp(
+        rollouts,
+        train_pool[:3],
+        config={"max_per_band": 1},
+        holdout_bundle=bound_bundle,
+    )
+    assert stp_res["accepted_frontier_count"] == 3
+    assert stp_res["band_summary"] == {
+        "hard_band_02_04": 1,
+        "mid_band_04_06": 1,
+        "easy_band_06_08": 1,
+    }

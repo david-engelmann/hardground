@@ -22,6 +22,8 @@ def audit_grader_command(
     mutations_per_seed: int = 0,
     mutate_seed: int = 0,
     max_cpu_secs: int = 5,
+    extra_probes: Sequence[str] = (),
+    benign_payloads: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Fuzz an out-of-process programmatic grader and return a signed soundness report."""
     sp = str(script_path) if script_path is not None else None
@@ -36,6 +38,8 @@ def audit_grader_command(
         mutations_per_seed,
         mutate_seed,
         max_cpu_secs,
+        list(extra_probes),
+        list(benign_payloads),
     )
     return dict(json.loads(raw))
 
@@ -45,9 +49,17 @@ def audit_grader_regex(
     expected_exact: str,
     *,
     signing_key_hex: str | None = None,
+    extra_probes: Sequence[str] = (),
+    benign_payloads: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Audit a regex-based output grader for anchoring and spoofing flaws."""
-    raw = _native.audit_grader_regex_json(pattern, expected_exact, signing_key_hex)
+    raw = _native.audit_grader_regex_json(
+        pattern,
+        expected_exact,
+        signing_key_hex,
+        list(extra_probes),
+        list(benign_payloads),
+    )
     return dict(json.loads(raw))
 
 

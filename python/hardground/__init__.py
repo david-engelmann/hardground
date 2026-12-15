@@ -13,9 +13,17 @@ from hardground.bundle import (
     save_bundle_sidecar,
     verify_bundle,
 )
-from hardground.curriculum import ingest_stp, synthesize_azr
+from hardground.curriculum import ingest_stp, parse_runner_rollouts_jsonl, synthesize_azr
 from hardground.exporters import export_bundle
 from hardground.fuzz import audit_grader_command, audit_grader_regex, verify_grader_report
+from hardground.gate import (
+    attach_grader_soundness,
+    decontaminate_bundle,
+    evaluate_pre_loop_gate,
+    load_benchmarks_jsonl,
+    verify_decontam_report,
+    verify_gate_report,
+)
 from hardground.loaders import (
     to_hf_dataset,
     to_inspect_samples,
@@ -48,16 +56,21 @@ __all__ = [
     "HumanFloorError",
     "IntegrityError",
     "LeakageError",
+    "attach_grader_soundness",
     "audit_grader_command",
     "audit_grader_regex",
     "blake3_hex",
     "build_bundle",
+    "decontaminate_bundle",
+    "evaluate_pre_loop_gate",
     "export_bundle",
     "ingest_stp",
     "keygen",
     "leak_check_bundle",
+    "load_benchmarks_jsonl",
     "load_bundle",
     "load_bundle_sidecar",
+    "parse_runner_rollouts_jsonl",
     "save_bundle",
     "save_bundle_sidecar",
     "sha256_hex",
@@ -68,6 +81,8 @@ __all__ = [
     "to_trl_records",
     "to_verl_records",
     "verify_bundle",
+    "verify_decontam_report",
+    "verify_gate_report",
     "verify_grader_report",
     "version",
 ]

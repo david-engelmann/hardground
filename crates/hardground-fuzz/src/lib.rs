@@ -40,5 +40,8 @@ pub use report::{
     GRADER_REPORT_DOMAIN, GRADER_REPORT_SCHEMA, GraderSoundnessReport, ProbeOutcome,
     verify_grader_report,
 };
-pub use runner::{GraderTarget, PassMode, ResourceLimits, audit_grader, audit_grader_with_options};
+pub use runner::{
+    AuditOptions, GraderTarget, PassMode, ResourceLimits, audit_grader, audit_grader_full,
+    audit_grader_with_options,
+};
 pub use static_screen::{FindingSeverity, StaticFinding, screen_grader_source};

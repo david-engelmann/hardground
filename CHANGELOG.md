@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Added external benchmark decontamination (`decontam`: `parse_benchmark_jsonl`, `decontaminate_tasks`, `decontaminate_bundle`, `verify_decontam_report`, CLI `decontaminate`) detecting normalized prompt, semantic AST, and n-gram Jaccard contamination against external evaluation sets.
+- Added unified fail-closed pre-loop readiness gate (`gate`: `attach_grader_soundness_ref`, `evaluate_pre_loop_gate`, `verify_gate_report`, `hardground.gate` Python module, CLI `gate`) certifying bundle integrity/signature, `>= 25%` human floor, leakage ceiling, bound grader soundness, and external decontamination in a signed `PreLoopGateReport`.
+- Upgraded `hardground-fuzz` with `AuditOptions` / `audit_grader_full`, user-supplied `extra_probes` (`--extra-probe`), and `benign_payloads` completeness verification (`--benign`, `benign_rejected`).
+- Upgraded `AZR` synthesis with multi-table `customers`/`orders` SQL `INNER JOIN` + `GROUP BY` + `HAVING` tasks and stateful Python loop templates verified under `python3`/`sqlite3` kernel checks.
+- Upgraded `STP` ingestion with stratified `[0.2..0.4)` / `[0.4..0.6]` / `(0.6..0.8]` `FrontierBandSummary` (`max_per_band` / `--max-per-band`) and heterogeneous `parse_runner_rollouts_jsonl` normalization for `TRL`, `verl`, `OpenRLHF`, `Inspect`, and `Durer`.
+
 ## 0.2.0
 
 - Added semantic/structural AST normalization in `leakage`: SQL `WHERE AND`-predicate reordering and `INNER JOIN` / `<>` normalization, canonical key-sorted JSON shape fingerprints, and Python augmented-assignment (`+=`) / docstring normalization.

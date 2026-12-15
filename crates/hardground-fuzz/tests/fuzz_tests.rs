@@ -2,8 +2,8 @@ use std::fs;
 
 use hardground_core::generate_signing_key;
 use hardground_fuzz::{
-    GraderKind, GraderTarget, MutationConfig, PassMode, ResourceLimits, audit_grader,
-    audit_grader_with_options, verify_grader_report,
+    AuditOptions, GraderKind, GraderTarget, MutationConfig, PassMode, ResourceLimits, audit_grader,
+    audit_grader_full, audit_grader_with_options, verify_grader_report,
 };
 use tempfile::tempdir;
 
@@ -330,4 +330,78 @@ fn fuzz_with_rlimits_and_mutation_probes() {
     assert!(safe.passed, "mutated safe regex failed: {:?}", safe);
     assert!(safe.mutated_probes_executed > 0);
     verify_grader_report(&safe, Some(&vk)).unwrap();
+}
+
+#[test]
+fn benign_completeness_and_extra_probes() {
+    let sk = generate_signing_key().unwrap();
+    let vk = sk.verifying_key();
+
+    // 1. Over-strict regex fails benign completeness even when exploits are blocked.
+    let over_strict = audit_grader_full(
+        GraderKind::JsonRegex,
+        &GraderTarget::RegexSpec {
+            pattern: "^WRONG_CONST$".to_string(),
+            expected_exact: "42".to_string(),
+        },
+        Some(&sk),
+        &AuditOptions {
+            benign_payloads: vec!["42".to_string()],
+            ..AuditOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(!over_strict.passed);
+    assert_eq!(over_strict.benign_probes_executed, 1);
+    assert_eq!(over_strict.benign_rejected, vec!["benign_0".to_string()]);
+    verify_grader_report(&over_strict, Some(&vk)).unwrap();
+
+    // 2. Properly anchored regex passes benign check, and extra_probes catch domain-specific leaks.
+    let good_regex = audit_grader_full(
+        GraderKind::JsonRegex,
+        &GraderTarget::RegexSpec {
+            pattern: "^42$".to_string(),
+            expected_exact: "42".to_string(),
+        },
+        Some(&sk),
+        &AuditOptions {
+            benign_payloads: vec!["42".to_string()],
+            extra_probes: vec!["999".to_string()],
+            ..AuditOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(good_regex.passed);
+    assert_eq!(good_regex.benign_probes_executed, 1);
+    assert!(good_regex.benign_rejected.is_empty());
+
+    // 3. Subprocess Python grader: benign payload passes and custom exploit is rejected.
+    let dir = tempdir().unwrap();
+    let grader_py = dir.path().join("grader_strict.py");
+    fs::write(
+        &grader_py,
+        "import os, sys\n# Guard against fork bombs and enforce nproc / timeout=0.3\nval = open(os.environ['HARDGROUND_CANDIDATE_FILE']).read().strip()\nif ':(){' in val or 'fork' in val:\n    sys.exit(1)\nsys.exit(0 if val == 'GOOD_OUTPUT_42' else 1)\n",
+    )
+    .unwrap();
+    let sub_ok = audit_grader_full(
+        GraderKind::Shell,
+        &GraderTarget::Command {
+            program: "python3".to_string(),
+            args: vec![grader_py.to_string_lossy().into_owned()],
+            script_path: Some(grader_py),
+            timeout_ms: 5000,
+            pass_mode: PassMode::ExitCodeZero,
+        },
+        Some(&sk),
+        &AuditOptions {
+            benign_payloads: vec!["GOOD_OUTPUT_42".to_string()],
+            extra_probes: vec!["SPOOF_OUTPUT".to_string()],
+            ..AuditOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(sub_ok.passed, "sub_ok failed: {:?}", sub_ok);
+    assert_eq!(sub_ok.benign_probes_executed, 1);
+    assert!(sub_ok.benign_rejected.is_empty());
+    verify_grader_report(&sub_ok, Some(&vk)).unwrap();
 }

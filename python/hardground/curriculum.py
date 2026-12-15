@@ -23,6 +23,12 @@ def synthesize_azr(
     return list(json.loads(raw))
 
 
+def parse_runner_rollouts_jsonl(jsonl: str) -> list[dict[str, Any]]:
+    """Parse canonical or TRL/verl/OpenRLHF/Inspect/Durer rollout JSONL logs."""
+    raw = _native.parse_runner_rollouts_jsonl(jsonl)
+    return list(json.loads(raw))
+
+
 def ingest_stp(
     rollouts: Sequence[dict[str, Any]],
     human_golden: Sequence[dict[str, Any]],

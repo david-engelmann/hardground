@@ -1,12 +1,16 @@
 use std::collections::BTreeSet;
 
-use hardground_core::curriculum::stp::{RolloutRecord, StpConfig, ingest_stp_failures};
+use hardground_core::curriculum::stp::{
+    RolloutRecord, StpConfig, ingest_stp_failures, parse_runner_rollouts_jsonl,
+};
 use hardground_core::export::durer::build_durer_split_manifest;
 use hardground_core::{
-    AzrConfig, CurriculumRegime, ExportFormat, GraderSpec, HardgroundError, SplitConfig,
-    TaskDomain, TaskInput, TaskOrigin, TaskProvenance, ast_fingerprint, blake3_hex,
-    build_vtb_bundle, export_bundle, generate_signing_key, load_vtb_bundle, sha256_hex,
-    sign_vtb_bundle, synthesize_azr_triplets, verify_vtb_bundle, verify_vtb_bundle_path,
+    AzrConfig, CurriculumRegime, DecontamConfig, ExportFormat, GatePolicy, GraderSoundnessRef,
+    GraderSpec, HardgroundError, SplitConfig, TaskDomain, TaskInput, TaskOrigin, TaskProvenance,
+    ast_fingerprint, attach_grader_soundness_ref, blake3_hex, build_vtb_bundle,
+    decontaminate_bundle, evaluate_pre_loop_gate, export_bundle, generate_signing_key,
+    load_vtb_bundle, parse_benchmark_jsonl, sha256_hex, sign_vtb_bundle, synthesize_azr_triplets,
+    verify_decontam_report, verify_gate_report, verify_vtb_bundle, verify_vtb_bundle_path,
     write_vtb_bundle, write_vtb_bundle_sidecar,
 };
 use serde_json::json;
@@ -528,4 +532,141 @@ fn semantic_ast_sidecar_streaming_and_kernel_azr() {
         .unwrap();
         assert_eq!(azr.len(), 6);
     }
+}
+
+#[test]
+fn decontamination_gate_multitable_azr_and_stp_bands() {
+    // 1. Multi-table SQL JOIN/GROUP BY/HAVING and stateful Python AZR kernel synthesis
+    let sql_azr = synthesize_azr_triplets(
+        &AzrConfig {
+            domain: TaskDomain::Sql,
+            count: 9,
+            seed: 42,
+            kernel_verify: true,
+            ..AzrConfig::default()
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(sql_azr.len(), 9);
+    assert!(sql_azr.iter().any(|t| t.prompt.contains("INNER JOIN")));
+
+    let py_azr = synthesize_azr_triplets(
+        &AzrConfig {
+            domain: TaskDomain::Python,
+            count: 9,
+            seed: 42,
+            kernel_verify: true,
+            ..AzrConfig::default()
+        },
+        &[],
+    )
+    .unwrap();
+    assert_eq!(py_azr.len(), 9);
+    assert!(py_azr.iter().any(|t| t.prompt.contains("streak")));
+
+    // 2. External benchmark decontamination (clean vs contaminated)
+    let sk = generate_signing_key().unwrap();
+    let vk = sk.verifying_key();
+    let train_pool: Vec<TaskInput> = (0..12)
+        .map(|i| make_task(i, TaskDomain::Python, TaskOrigin::HumanGolden, true))
+        .collect();
+    let test_pool: Vec<TaskInput> = (100..104)
+        .map(|i| make_task(i, TaskDomain::Python, TaskOrigin::HumanGolden, true))
+        .collect();
+    let cfg = SplitConfig {
+        seed: 5,
+        dev_size: 2,
+        anchor_size: 2,
+        ..SplitConfig::default()
+    };
+    let mut bundle =
+        build_vtb_bundle("v030-gate", "py_eval", &train_pool, &test_pool, &cfg, None).unwrap();
+    let passing_sref = GraderSoundnessRef {
+        report_sha256: "a".repeat(64),
+        report_blake3: "b".repeat(64),
+        grader_kind: "python_pytest".to_string(),
+        passed: true,
+    };
+    attach_grader_soundness_ref(&mut bundle, passing_sref, Some(&sk)).unwrap();
+
+    let clean_bench = parse_benchmark_jsonl(
+        r#"{"id":"humaneval_0","dataset":"humaneval","question":"Implement binary search on sorted array of dates","answer":"def bsearch(): return 0"}"#,
+    )
+    .unwrap();
+    let clean_decontam =
+        decontaminate_bundle(&bundle, &clean_bench, &DecontamConfig::default(), Some(&sk)).unwrap();
+    assert!(clean_decontam.passed);
+    verify_decontam_report(&clean_decontam, Some(&vk)).unwrap();
+
+    let dirty_jsonl = format!(
+        "{}\n",
+        json!({
+            "task_id": "leak_1",
+            "source": "swe_bench",
+            "prompt": bundle.tasks[0].prompt,
+        })
+    );
+    let dirty_bench = parse_benchmark_jsonl(&dirty_jsonl).unwrap();
+    let dirty_decontam =
+        decontaminate_bundle(&bundle, &dirty_bench, &DecontamConfig::default(), Some(&sk)).unwrap();
+    assert!(!dirty_decontam.passed);
+    assert_eq!(dirty_decontam.exact_matches, 1);
+
+    // 3. Unified pre-loop gate passes cleanly and fails closed on violations
+    let gate_ok = evaluate_pre_loop_gate(
+        &bundle,
+        None,
+        Some(&clean_decontam),
+        &GatePolicy {
+            require_decontamination: true,
+            require_decontam_signature: true,
+            ..GatePolicy::default()
+        },
+        Some(&vk),
+        Some(&sk),
+    )
+    .unwrap();
+    assert!(gate_ok.passed, "gate failed unexpectedly: {:?}", gate_ok);
+    verify_gate_report(&gate_ok, Some(&vk)).unwrap();
+
+    let gate_blocked = evaluate_pre_loop_gate(
+        &bundle,
+        None,
+        Some(&dirty_decontam),
+        &GatePolicy {
+            require_decontamination: true,
+            ..GatePolicy::default()
+        },
+        Some(&vk),
+        None,
+    )
+    .unwrap();
+    assert!(!gate_blocked.passed);
+    assert!(!gate_blocked.blocking_reasons.is_empty());
+
+    // 4. Stratified STP bands & heterogeneous runner JSONL parsing
+    let runner_jsonl = format!(
+        "{}\n{}\n{}\n{}\n",
+        json!({"id":"r_hard","question":"Solve hard routing 1","ground_truth":"11","outcomes":[true,false,false,false,false],"runner":"verl"}),
+        json!({"id":"r_mid1","question":"Solve mid routing 2","answer":"22","scores":[1.0,0.0,1.0,0.0],"framework":"trl"}),
+        json!({"id":"r_mid2","question":"Solve mid routing 3","target":"33","attempts":10,"passes":5,"runner":"inspect"}),
+        json!({"id":"r_easy","question":"Solve easy routing 4","answer":"44","attempts":10,"passes":7,"runner":"openrlhf"}),
+    );
+    let parsed_rollouts = parse_runner_rollouts_jsonl(&runner_jsonl).unwrap();
+    assert_eq!(parsed_rollouts.len(), 4);
+    let stp_res = ingest_stp_failures(
+        &parsed_rollouts,
+        &train_pool[0..3],
+        &bundle.tasks,
+        &StpConfig {
+            max_per_band: Some(1),
+            ..StpConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(stp_res.band_summary.hard_band_02_04, 1);
+    assert_eq!(stp_res.band_summary.mid_band_04_06, 1);
+    assert_eq!(stp_res.band_summary.easy_band_06_08, 1);
+    assert_eq!(stp_res.accepted_frontier_count, 3);
 }

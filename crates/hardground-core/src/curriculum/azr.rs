@@ -62,6 +62,21 @@ fn eval_python_list_sum(scale: i64, offset: i64, divisor: i64, xs: &[i64]) -> i6
         .sum()
 }
 
+fn eval_python_stateful(step_limit: i64, bonus: i64, xs: &[i64]) -> i64 {
+    let mut acc = 0i64;
+    let mut streak = 0i64;
+    for &v in xs {
+        if v >= step_limit {
+            streak += 1;
+            acc += v + streak * bonus;
+        } else {
+            streak = 0;
+            acc -= v.abs();
+        }
+    }
+    acc
+}
+
 fn collides_with_holdouts(
     prompt: &str,
     reference: &str,
@@ -95,169 +110,254 @@ fn build_python_triplet(
     regime: CurriculumRegime,
     rng: &mut u64,
 ) -> Result<TaskInput, HardgroundError> {
-    let use_list = (idx % 2) == 1;
-    if !use_list {
-        let a = ((splitmix64(rng) % 17) as i64) + 2;
-        let b = ((splitmix64(rng) % 31) as i64) - 10;
-        let m = ((splitmix64(rng) % 23) as i64) + 5;
-        let c = ((splitmix64(rng) % 19) as i64) - 5;
-        let x0 = ((splitmix64(rng) % 40) as i64) - 15;
-        let y0 = eval_python_affine(a, b, m, c, x0);
+    match (idx / 3) % 3 {
+        0 => {
+            let a = ((splitmix64(rng) % 17) as i64) + 2;
+            let b = ((splitmix64(rng) % 31) as i64) - 10;
+            let m = ((splitmix64(rng) % 23) as i64) + 5;
+            let c = ((splitmix64(rng) % 19) as i64) - 5;
+            let x0 = ((splitmix64(rng) % 40) as i64) - 15;
+            let y0 = eval_python_affine(a, b, m, c, x0);
 
-        let program = format!("def solve(x):\n    return (({a} * x + ({b})) % {m}) + ({c})");
-        let (prompt, input_ctx, reference) = match regime {
-            CurriculumRegime::Deduction => {
-                // Round-trip verify execution
-                assert_eq!(eval_python_affine(a, b, m, c, x0), y0);
-                (
-                    format!(
-                        "Given the Python function below, compute the exact integer returned by solve({x0}).\n\n```python\n{program}\n```"
-                    ),
-                    json!({"program": program, "input": x0, "regime": "deduction"}),
-                    y0.to_string(),
-                )
-            }
-            CurriculumRegime::Abduction => {
-                let verify = eval_python_affine(a, b, m, c, x0);
-                if verify != y0 {
-                    return Err(HardgroundError::IntegrityMismatch(
-                        "AZR abduction round-trip mismatch".to_string(),
-                    ));
+            let program = format!("def solve(x):\n    return (({a} * x + ({b})) % {m}) + ({c})");
+            let (prompt, input_ctx, reference) = match regime {
+                CurriculumRegime::Deduction => {
+                    assert_eq!(eval_python_affine(a, b, m, c, x0), y0);
+                    (
+                        format!(
+                            "Given the Python function below, compute the exact integer returned by solve({x0}).\n\n```python\n{program}\n```"
+                        ),
+                        json!({"program": program, "input": x0, "regime": "deduction"}),
+                        y0.to_string(),
+                    )
                 }
-                (
-                    format!(
-                        "Find an integer input x such that solve(x) == {y0}.\n\n```python\n{program}\n```"
-                    ),
-                    json!({"program": program, "expected_output": y0, "regime": "abduction"}),
-                    x0.to_string(),
-                )
-            }
-            CurriculumRegime::Induction => {
-                let xs = [x0, x0 + 1, x0 + 3, x0 + 7];
-                let pairs: Vec<(i64, i64)> = xs
-                    .iter()
-                    .map(|&x| (x, eval_python_affine(a, b, m, c, x)))
-                    .collect();
-                // Verify all pairs including held-out 4th pair
-                for &(x, y) in &pairs {
-                    if eval_python_affine(a, b, m, c, x) != y {
+                CurriculumRegime::Abduction => {
+                    let verify = eval_python_affine(a, b, m, c, x0);
+                    if verify != y0 {
                         return Err(HardgroundError::IntegrityMismatch(
-                            "AZR induction round-trip mismatch".to_string(),
+                            "AZR abduction round-trip mismatch".to_string(),
                         ));
                     }
+                    (
+                        format!(
+                            "Find an integer input x such that solve(x) == {y0}.\n\n```python\n{program}\n```"
+                        ),
+                        json!({"program": program, "expected_output": y0, "regime": "abduction"}),
+                        x0.to_string(),
+                    )
                 }
-                let examples_str = pairs[..3]
-                    .iter()
-                    .map(|(x, y)| format!("solve({x}) == {y}"))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                (
-                    format!(
-                        "Synthesize a pure Python function `solve(x)` satisfying: {examples_str} (and modulo period {m} with offset {c})."
-                    ),
-                    json!({"examples": pairs[..3], "heldout_example": pairs[3], "regime": "induction"}),
-                    program,
-                )
-            }
-        };
+                CurriculumRegime::Induction => {
+                    let xs = [x0, x0 + 1, x0 + 3, x0 + 7];
+                    let pairs: Vec<(i64, i64)> = xs
+                        .iter()
+                        .map(|&x| (x, eval_python_affine(a, b, m, c, x)))
+                        .collect();
+                    for &(x, y) in &pairs {
+                        if eval_python_affine(a, b, m, c, x) != y {
+                            return Err(HardgroundError::IntegrityMismatch(
+                                "AZR induction round-trip mismatch".to_string(),
+                            ));
+                        }
+                    }
+                    let examples_str = pairs[..3]
+                        .iter()
+                        .map(|(x, y)| format!("solve({x}) == {y}"))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    (
+                        format!(
+                            "Synthesize a pure Python function `solve(x)` satisfying: {examples_str} (and modulo period {m} with offset {c})."
+                        ),
+                        json!({"examples": pairs[..3], "heldout_example": pairs[3], "regime": "induction"}),
+                        program,
+                    )
+                }
+            };
 
-        Ok(TaskInput {
-            id: Some(format!("azr:python:{}:{idx}", regime.as_str())),
-            domain: TaskDomain::Python,
-            prompt,
-            input_context: Some(input_ctx),
-            reference: reference.clone(),
-            grader: GraderSpec::new(
-                "python_pytest",
-                format!("assert result == {reference:?}"),
-                2000,
-            ),
-            provenance: TaskProvenance {
-                origin: TaskOrigin::SyntheticAzr,
-                human_verified: false,
-                source_uri: "hardground://azr/python/v1".to_string(),
-                license: "Apache-2.0".to_string(),
-                regime: Some(regime),
-                solve_rate_estimate: None,
-            },
-        })
-    } else {
-        let scale = ((splitmix64(rng) % 7) as i64) + 2;
-        let offset = ((splitmix64(rng) % 11) as i64) - 3;
-        let divisor = ((splitmix64(rng) % 4) as i64) + 2;
-        let xs: Vec<i64> = (0..5)
-            .map(|_| ((splitmix64(rng) % 25) as i64) - 5)
-            .collect();
-        let y0 = eval_python_list_sum(scale, offset, divisor, &xs);
-        let program = format!(
-            "def solve(xs):\n    return sum(v * {scale} + ({offset}) for v in xs if v % {divisor} == 0)"
-        );
-        let xs_json = serde_json::to_string(&xs)?;
-
-        let (prompt, input_ctx, reference) = match regime {
-            CurriculumRegime::Deduction => (
-                format!(
-                    "Compute the exact integer returned by solve({xs_json}).\n\n```python\n{program}\n```"
+            Ok(TaskInput {
+                id: Some(format!("azr:python:{}:{idx}", regime.as_str())),
+                domain: TaskDomain::Python,
+                prompt,
+                input_context: Some(input_ctx),
+                reference: reference.clone(),
+                grader: GraderSpec::new(
+                    "python_pytest",
+                    format!("assert result == {reference:?}"),
+                    2000,
                 ),
-                json!({"program": program, "input": xs, "regime": "deduction"}),
-                y0.to_string(),
-            ),
-            CurriculumRegime::Abduction => {
-                if eval_python_list_sum(scale, offset, divisor, &xs) != y0 {
-                    return Err(HardgroundError::IntegrityMismatch(
-                        "AZR list abduction mismatch".to_string(),
-                    ));
-                }
-                (
-                    format!(
-                        "Construct a JSON integer list `xs` such that solve(xs) == {y0}.\n\n```python\n{program}\n```"
-                    ),
-                    json!({"program": program, "expected_output": y0, "regime": "abduction"}),
-                    xs_json,
-                )
-            }
-            CurriculumRegime::Induction => {
-                let ex1 = xs.clone();
-                let mut ex2 = xs.clone();
-                ex2.push(divisor * 2);
-                let mut ex3 = xs.clone();
-                ex3.push(divisor * 3 + 1);
-                let y1 = eval_python_list_sum(scale, offset, divisor, &ex1);
-                let y2 = eval_python_list_sum(scale, offset, divisor, &ex2);
-                let y3 = eval_python_list_sum(scale, offset, divisor, &ex3);
-                (
-                    format!(
-                        "Synthesize `solve(xs)` matching: solve({ex1:?}) == {y1}, solve({ex2:?}) == {y2}, solve({ex3:?}) == {y3}."
-                    ),
-                    json!({
-                        "examples": [[ex1, y1], [ex2, y2], [ex3, y3]],
-                        "regime": "induction"
-                    }),
-                    program,
-                )
-            }
-        };
+                provenance: TaskProvenance {
+                    origin: TaskOrigin::SyntheticAzr,
+                    human_verified: false,
+                    source_uri: "hardground://azr/python/v1".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    regime: Some(regime),
+                    solve_rate_estimate: None,
+                },
+            })
+        }
+        1 => {
+            let scale = ((splitmix64(rng) % 7) as i64) + 2;
+            let offset = ((splitmix64(rng) % 11) as i64) - 3;
+            let divisor = ((splitmix64(rng) % 4) as i64) + 2;
+            let xs: Vec<i64> = (0..5)
+                .map(|_| ((splitmix64(rng) % 25) as i64) - 5)
+                .collect();
+            let y0 = eval_python_list_sum(scale, offset, divisor, &xs);
+            let program = format!(
+                "def solve(xs):\n    return sum(v * {scale} + ({offset}) for v in xs if v % {divisor} == 0)"
+            );
+            let xs_json = serde_json::to_string(&xs)?;
 
-        Ok(TaskInput {
-            id: Some(format!("azr:python:{}:{idx}", regime.as_str())),
-            domain: TaskDomain::Python,
-            prompt,
-            input_context: Some(input_ctx),
-            reference: reference.clone(),
-            grader: GraderSpec::new(
-                "python_pytest",
-                format!("assert result == {reference:?}"),
-                2000,
-            ),
-            provenance: TaskProvenance {
-                origin: TaskOrigin::SyntheticAzr,
-                human_verified: false,
-                source_uri: "hardground://azr/python/v1".to_string(),
-                license: "Apache-2.0".to_string(),
-                regime: Some(regime),
-                solve_rate_estimate: None,
-            },
-        })
+            let (prompt, input_ctx, reference) = match regime {
+                CurriculumRegime::Deduction => (
+                    format!(
+                        "Compute the exact integer returned by solve({xs_json}).\n\n```python\n{program}\n```"
+                    ),
+                    json!({"program": program, "input": xs, "regime": "deduction"}),
+                    y0.to_string(),
+                ),
+                CurriculumRegime::Abduction => {
+                    if eval_python_list_sum(scale, offset, divisor, &xs) != y0 {
+                        return Err(HardgroundError::IntegrityMismatch(
+                            "AZR list abduction mismatch".to_string(),
+                        ));
+                    }
+                    (
+                        format!(
+                            "Construct a JSON integer list `xs` such that solve(xs) == {y0}.\n\n```python\n{program}\n```"
+                        ),
+                        json!({"program": program, "expected_output": y0, "regime": "abduction"}),
+                        xs_json,
+                    )
+                }
+                CurriculumRegime::Induction => {
+                    let ex1 = xs.clone();
+                    let mut ex2 = xs.clone();
+                    ex2.push(divisor * 2);
+                    let mut ex3 = xs.clone();
+                    ex3.push(divisor * 3 + 1);
+                    let mut ex4 = xs.clone();
+                    ex4.push(divisor * 4);
+                    let y1 = eval_python_list_sum(scale, offset, divisor, &ex1);
+                    let y2 = eval_python_list_sum(scale, offset, divisor, &ex2);
+                    let y3 = eval_python_list_sum(scale, offset, divisor, &ex3);
+                    let y4 = eval_python_list_sum(scale, offset, divisor, &ex4);
+                    (
+                        format!(
+                            "Synthesize `solve(xs)` matching: solve({ex1:?}) == {y1}, solve({ex2:?}) == {y2}, solve({ex3:?}) == {y3}."
+                        ),
+                        json!({
+                            "examples": [[ex1, y1], [ex2, y2], [ex3, y3]],
+                            "heldout_example": [ex4, y4],
+                            "regime": "induction"
+                        }),
+                        program,
+                    )
+                }
+            };
+
+            Ok(TaskInput {
+                id: Some(format!("azr:python:{}:{idx}", regime.as_str())),
+                domain: TaskDomain::Python,
+                prompt,
+                input_context: Some(input_ctx),
+                reference: reference.clone(),
+                grader: GraderSpec::new(
+                    "python_pytest",
+                    format!("assert result == {reference:?}"),
+                    2000,
+                ),
+                provenance: TaskProvenance {
+                    origin: TaskOrigin::SyntheticAzr,
+                    human_verified: false,
+                    source_uri: "hardground://azr/python/v1".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    regime: Some(regime),
+                    solve_rate_estimate: None,
+                },
+            })
+        }
+        _ => {
+            let step_limit = ((splitmix64(rng) % 9) as i64) + 2;
+            let bonus = ((splitmix64(rng) % 6) as i64) + 1;
+            let xs: Vec<i64> = (0..6)
+                .map(|_| ((splitmix64(rng) % 17) as i64) - 4)
+                .collect();
+            let y0 = eval_python_stateful(step_limit, bonus, &xs);
+            let program = format!(
+                "def solve(xs):\n    acc = 0\n    streak = 0\n    for v in xs:\n        if v >= {step_limit}:\n            streak += 1\n            acc += v + streak * {bonus}\n        else:\n            streak = 0\n            acc -= abs(v)\n    return acc"
+            );
+            let xs_json = serde_json::to_string(&xs)?;
+
+            let (prompt, input_ctx, reference) = match regime {
+                CurriculumRegime::Deduction => (
+                    format!(
+                        "Trace the stateful loop below and compute the exact integer returned by solve({xs_json}).\n\n```python\n{program}\n```"
+                    ),
+                    json!({"program": program, "input": xs, "regime": "deduction"}),
+                    y0.to_string(),
+                ),
+                CurriculumRegime::Abduction => {
+                    if eval_python_stateful(step_limit, bonus, &xs) != y0 {
+                        return Err(HardgroundError::IntegrityMismatch(
+                            "AZR stateful abduction mismatch".to_string(),
+                        ));
+                    }
+                    (
+                        format!(
+                            "Construct a JSON integer list `xs` for the stateful streak accumulator such that solve(xs) == {y0}.\n\n```python\n{program}\n```"
+                        ),
+                        json!({"program": program, "expected_output": y0, "regime": "abduction"}),
+                        xs_json,
+                    )
+                }
+                CurriculumRegime::Induction => {
+                    let ex1 = xs.clone();
+                    let mut ex2 = xs.clone();
+                    ex2.push(step_limit);
+                    let mut ex3 = xs.clone();
+                    ex3.push(step_limit - 3);
+                    let mut ex4 = xs.clone();
+                    ex4.push(step_limit + 2);
+                    let y1 = eval_python_stateful(step_limit, bonus, &ex1);
+                    let y2 = eval_python_stateful(step_limit, bonus, &ex2);
+                    let y3 = eval_python_stateful(step_limit, bonus, &ex3);
+                    let y4 = eval_python_stateful(step_limit, bonus, &ex4);
+                    (
+                        format!(
+                            "Synthesize stateful `solve(xs)` matching: solve({ex1:?}) == {y1}, solve({ex2:?}) == {y2}, solve({ex3:?}) == {y3}."
+                        ),
+                        json!({
+                            "examples": [[ex1, y1], [ex2, y2], [ex3, y3]],
+                            "heldout_example": [ex4, y4],
+                            "regime": "induction"
+                        }),
+                        program,
+                    )
+                }
+            };
+
+            Ok(TaskInput {
+                id: Some(format!("azr:python:{}:{idx}", regime.as_str())),
+                domain: TaskDomain::Python,
+                prompt,
+                input_context: Some(input_ctx),
+                reference: reference.clone(),
+                grader: GraderSpec::new(
+                    "python_pytest",
+                    format!("assert result == {reference:?}"),
+                    2000,
+                ),
+                provenance: TaskProvenance {
+                    origin: TaskOrigin::SyntheticAzr,
+                    human_verified: false,
+                    source_uri: "hardground://azr/python/v2".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    regime: Some(regime),
+                    solve_rate_estimate: None,
+                },
+            })
+        }
     }
 }
 
@@ -267,6 +367,19 @@ struct SqlRow {
     category: &'static str,
     price: i64,
     qty: i64,
+}
+
+#[derive(Clone, Serialize)]
+struct CustomerRow {
+    id: i64,
+    tier: &'static str,
+}
+
+#[derive(Clone, Serialize)]
+struct OrderRow {
+    id: i64,
+    customer_id: i64,
+    amount: i64,
 }
 
 fn eval_sql_sum_where_price_ge(rows: &[SqlRow], threshold: i64) -> i64 {
@@ -280,11 +393,104 @@ fn eval_sql_count_category(rows: &[SqlRow], category: &str) -> i64 {
     rows.iter().filter(|r| r.category == category).count() as i64
 }
 
+fn eval_sql_join_group_having(
+    customers: &[CustomerRow],
+    orders: &[OrderRow],
+    target_tier: &str,
+    min_total: i64,
+) -> i64 {
+    let mut total = 0i64;
+    for cust in customers {
+        if cust.tier != target_tier {
+            continue;
+        }
+        let cust_sum: i64 = orders
+            .iter()
+            .filter(|o| o.customer_id == cust.id)
+            .map(|o| o.amount)
+            .sum();
+        let has_order = orders.iter().any(|o| o.customer_id == cust.id);
+        if has_order && cust_sum >= min_total {
+            total += cust_sum;
+        }
+    }
+    total
+}
+
 fn build_sql_triplet(
     idx: usize,
     regime: CurriculumRegime,
     rng: &mut u64,
 ) -> Result<TaskInput, HardgroundError> {
+    if ((idx / 3) % 3) == 2 {
+        const TIERS: [&str; 3] = ["enterprise", "pro", "starter"];
+        let mut customers = Vec::with_capacity(4);
+        for cid in 1..=4 {
+            let tier = TIERS[(splitmix64(rng) as usize) % TIERS.len()];
+            customers.push(CustomerRow { id: cid, tier });
+        }
+        let mut orders = Vec::with_capacity(8);
+        for oid in 1..=8 {
+            let customer_id = ((splitmix64(rng) % 4) as i64) + 1;
+            let amount = ((splitmix64(rng) % 70) as i64) + 15;
+            orders.push(OrderRow {
+                id: oid,
+                customer_id,
+                amount,
+            });
+        }
+        let target_tier = TIERS[(splitmix64(rng) as usize) % TIERS.len()];
+        let min_total = ((splitmix64(rng) % 60) as i64) + 30;
+        let schema = "CREATE TABLE customers (id INTEGER PRIMARY KEY, tier TEXT NOT NULL);\nCREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, amount INTEGER NOT NULL);";
+        let query = format!(
+            "SELECT COALESCE(SUM(total), 0) FROM (SELECT SUM(o.amount) AS total FROM customers c INNER JOIN orders o ON c.id = o.customer_id WHERE c.tier = '{target_tier}' GROUP BY c.id HAVING SUM(o.amount) >= {min_total});"
+        );
+        let output = eval_sql_join_group_having(&customers, &orders, target_tier, min_total);
+        let tables_val = json!({"customers": customers, "orders": orders});
+        let tables_json = serde_json::to_string(&tables_val)?;
+
+        let (prompt, input_ctx, reference) = match regime {
+            CurriculumRegime::Deduction => (
+                format!(
+                    "Given schema `{schema}` and tables `{tables_json}`, what integer scalar does `{query}` return?"
+                ),
+                json!({"schema": schema, "tables": tables_val, "query": query, "regime": "deduction"}),
+                output.to_string(),
+            ),
+            CurriculumRegime::Abduction => (
+                format!(
+                    "Given schema `{schema}` and SQL JOIN/GROUP BY/HAVING query `{query}`, provide a JSON object `{{\"customers\": [...], \"orders\": [...]}}` that evaluates to `{output}`."
+                ),
+                json!({"schema": schema, "query": query, "expected_output": output, "regime": "abduction"}),
+                tables_json,
+            ),
+            CurriculumRegime::Induction => (
+                format!(
+                    "Write a SQLite JOIN/GROUP BY/HAVING query over `{schema}` that produces `{output}` on tables `{tables_json}`."
+                ),
+                json!({"schema": schema, "tables": tables_val, "expected_output": output, "regime": "induction"}),
+                query.clone(),
+            ),
+        };
+
+        return Ok(TaskInput {
+            id: Some(format!("azr:sql:{}:{idx}", regime.as_str())),
+            domain: TaskDomain::Sql,
+            prompt,
+            input_context: Some(input_ctx),
+            reference: reference.clone(),
+            grader: GraderSpec::new("sql", format!("expected={output}"), 2000),
+            provenance: TaskProvenance {
+                origin: TaskOrigin::SyntheticAzr,
+                human_verified: false,
+                source_uri: "hardground://azr/sql/v2".to_string(),
+                license: "Apache-2.0".to_string(),
+                regime: Some(regime),
+                solve_rate_estimate: None,
+            },
+        });
+    }
+
     const CATS: [&str; 3] = ["hardware", "books", "tools"];
     let mut rows = Vec::with_capacity(5);
     for r in 1..=5 {
@@ -300,7 +506,7 @@ fn build_sql_triplet(
     }
     let threshold = ((splitmix64(rng) % 50) as i64) + 25;
     let target_cat = CATS[(splitmix64(rng) as usize) % CATS.len()];
-    let use_count = (idx % 2) == 1;
+    let use_count = ((idx / 3) % 3) == 1;
     let schema = "CREATE TABLE items (id INTEGER PRIMARY KEY, category TEXT NOT NULL, price INTEGER NOT NULL, qty INTEGER NOT NULL);";
 
     let (query, output) = if use_count {
@@ -493,11 +699,22 @@ for t in tasks:
     elif dom == "sql":
         conn = sqlite3.connect(":memory:")
         conn.executescript(ctx["schema"])
-        rows = ctx["rows"] if regime in ("deduction", "induction") else json.loads(ref)
-        conn.executemany(
-            "INSERT INTO items (id, category, price, qty) VALUES (:id, :category, :price, :qty)",
-            rows,
-        )
+        if "tables" in ctx or (regime == "abduction" and isinstance(json.loads(ref), dict)):
+            tables = ctx["tables"] if regime in ("deduction", "induction") else json.loads(ref)
+            conn.executemany(
+                "INSERT INTO customers (id, tier) VALUES (:id, :tier)",
+                tables["customers"],
+            )
+            conn.executemany(
+                "INSERT INTO orders (id, customer_id, amount) VALUES (:id, :customer_id, :amount)",
+                tables["orders"],
+            )
+        else:
+            rows = ctx["rows"] if regime in ("deduction", "induction") else json.loads(ref)
+            conn.executemany(
+                "INSERT INTO items (id, category, price, qty) VALUES (:id, :category, :price, :qty)",
+                rows,
+            )
         q = ctx["query"] if regime in ("deduction", "abduction") else ref
         got = conn.execute(q).fetchone()[0]
         expected = int(ref) if regime == "deduction" else ctx["expected_output"]

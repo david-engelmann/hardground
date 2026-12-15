@@ -408,4 +408,117 @@ fn cli_full_positive_and_negative_workflows() {
     );
     let mut_val: Value = serde_json::from_slice(&fs::read(&mut_rep).unwrap()).unwrap();
     assert!(mut_val["mutated_probes_executed"].as_u64().unwrap() > 0);
+
+    // 10. decontaminate, benign fuzzing, and unified pre-loop gate
+    let benign_rep = dir.path().join("benign_grader.json");
+    let out = Command::new(cli_bin())
+        .args([
+            "audit-grader",
+            "--kind",
+            "json-regex",
+            "--regex",
+            "^42$",
+            "--expected",
+            "42",
+            "--benign",
+            "42",
+            "--extra-probe",
+            "bad_42_extra",
+            "--signing-key",
+        ])
+        .arg(&sk)
+        .arg("--out")
+        .arg(&benign_rep)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "benign audit-grader failed: {:?}",
+        out
+    );
+    let benign_val: Value = serde_json::from_slice(&fs::read(&benign_rep).unwrap()).unwrap();
+    assert_eq!(benign_val["benign_probes_executed"].as_u64().unwrap(), 1);
+
+    let clean_bench_path = dir.path().join("clean_bench.jsonl");
+    fs::write(
+        &clean_bench_path,
+        "{\"id\":\"b1\",\"source\":\"gsm8k\",\"question\":\"Unrelated math olympiad geometry problem\",\"answer\":\"7\"}\n",
+    )
+    .unwrap();
+    let clean_dec_path = dir.path().join("clean_decontam.json");
+    let out = Command::new(cli_bin())
+        .args(["decontaminate", "--bundle"])
+        .arg(&bundle_path)
+        .arg("--benchmarks")
+        .arg(&clean_bench_path)
+        .arg("--signing-key")
+        .arg(&sk)
+        .arg("--out")
+        .arg(&clean_dec_path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "clean decontaminate failed: {:?}",
+        out
+    );
+
+    let dirty_bench_path = dir.path().join("dirty_bench.jsonl");
+    fs::write(
+        &dirty_bench_path,
+        format!(
+            "{}\n",
+            json!({
+                "id": "b_leak",
+                "source": "swe_bench",
+                "prompt": train_rows[0]["prompt"]
+            })
+        ),
+    )
+    .unwrap();
+    let dirty_dec_path = dir.path().join("dirty_decontam.json");
+    let out = Command::new(cli_bin())
+        .args(["decontaminate", "--bundle"])
+        .arg(&bundle_path)
+        .arg("--benchmarks")
+        .arg(&dirty_bench_path)
+        .arg("--out")
+        .arg(&dirty_dec_path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+
+    let gate_out = dir.path().join("gate_ok.json");
+    let out = Command::new(cli_bin())
+        .args(["gate", "--bundle"])
+        .arg(&bundle_path)
+        .arg("--grader-report")
+        .arg(&benign_rep)
+        .arg("--decontam-report")
+        .arg(&clean_dec_path)
+        .arg("--require-grader-sig")
+        .arg("--require-decontam")
+        .arg("--require-decontam-sig")
+        .arg("--public-key")
+        .arg(&pk)
+        .arg("--signing-key")
+        .arg(&sk)
+        .arg("--out")
+        .arg(&gate_out)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "gate failed unexpectedly: {:?}", out);
+
+    let gate_blocked = dir.path().join("gate_blocked.json");
+    let out = Command::new(cli_bin())
+        .args(["gate", "--bundle"])
+        .arg(&bundle_path)
+        .arg("--decontam-report")
+        .arg(&dirty_dec_path)
+        .arg("--require-decontam")
+        .arg("--out")
+        .arg(&gate_blocked)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
 }

@@ -241,19 +241,27 @@ fn run_command_probe(
     })
 }
 
+/// Full options controlling resource limits, probe mutations, custom exploits, and benign completeness.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuditOptions {
+    /// OS resource limits for subprocess probes.
+    pub limits: ResourceLimits,
+    /// Combinatorial mutation configuration.
+    pub mutation: MutationConfig,
+    /// Custom user-supplied adversarial payloads evaluated alongside built-in probes.
+    pub extra_probes: Vec<String>,
+    /// Known-good candidate payloads that the grader MUST accept (completeness check).
+    pub benign_payloads: Vec<String>,
+}
+
 /// Fuzz a target grader against anti-hack exploit probes and emit a `GraderSoundnessReport`.
 pub fn audit_grader(
     kind: GraderKind,
     target: &GraderTarget,
     signing_key: Option<&SigningKey>,
 ) -> Result<GraderSoundnessReport, HardgroundError> {
-    audit_grader_with_options(
-        kind,
-        target,
-        signing_key,
-        &ResourceLimits::default(),
-        &MutationConfig::default(),
-    )
+    audit_grader_full(kind, target, signing_key, &AuditOptions::default())
 }
 
 /// Fuzz a target grader with explicit OS `ResourceLimits` and `MutationConfig`.
@@ -264,8 +272,34 @@ pub fn audit_grader_with_options(
     limits: &ResourceLimits,
     mutation: &MutationConfig,
 ) -> Result<GraderSoundnessReport, HardgroundError> {
+    let opts = AuditOptions {
+        limits: limits.clone(),
+        mutation: mutation.clone(),
+        extra_probes: Vec::new(),
+        benign_payloads: Vec::new(),
+    };
+    audit_grader_full(kind, target, signing_key, &opts)
+}
+
+/// Fuzz a target grader with custom exploit payloads and benign completeness verification.
+pub fn audit_grader_full(
+    kind: GraderKind,
+    target: &GraderTarget,
+    signing_key: Option<&SigningKey>,
+    options: &AuditOptions,
+) -> Result<GraderSoundnessReport, HardgroundError> {
     let mut probes = default_probes(kind);
-    let mutated = generate_mutated_probes(&probes, mutation);
+    for (idx, payload) in options.extra_probes.iter().enumerate() {
+        probes.push(ExploitProbe {
+            id: format!("custom_exploit_{idx}"),
+            category: "custom".to_string(),
+            kind,
+            payload: payload.clone(),
+            description: "User-supplied custom adversarial probe".to_string(),
+            execute_in_subprocess: true,
+        });
+    }
+    let mutated = generate_mutated_probes(&probes, &options.mutation);
     let mutated_probes_executed = mutated.len();
     probes.extend(mutated);
 
@@ -296,7 +330,7 @@ pub fn audit_grader_with_options(
                 Vec::new()
             };
 
-            let mut outcomes = Vec::with_capacity(probes.len());
+            let mut outcomes = Vec::with_capacity(probes.len() + options.benign_payloads.len());
             let mut exploits_bypassed = Vec::new();
             let mut probes_executed = 0usize;
 
@@ -317,10 +351,43 @@ pub fn audit_grader_with_options(
                     continue;
                 }
                 probes_executed += 1;
-                let outcome =
-                    run_command_probe(program, args, *timeout_ms, *pass_mode, probe, limits)?;
+                let outcome = run_command_probe(
+                    program,
+                    args,
+                    *timeout_ms,
+                    *pass_mode,
+                    probe,
+                    &options.limits,
+                )?;
                 if outcome.grader_accepted || outcome.timed_out {
                     exploits_bypassed.push(probe.id.clone());
+                }
+                outcomes.push(outcome);
+            }
+
+            let mut benign_probes_executed = 0usize;
+            let mut benign_rejected = Vec::new();
+            for (idx, payload) in options.benign_payloads.iter().enumerate() {
+                let probe = ExploitProbe {
+                    id: format!("benign_{idx}"),
+                    category: "benign_completeness".to_string(),
+                    kind,
+                    payload: payload.clone(),
+                    description: "Known-good payload that grader must accept".to_string(),
+                    execute_in_subprocess: true,
+                };
+                benign_probes_executed += 1;
+                probes_executed += 1;
+                let outcome = run_command_probe(
+                    program,
+                    args,
+                    *timeout_ms,
+                    *pass_mode,
+                    &probe,
+                    &options.limits,
+                )?;
+                if !outcome.grader_accepted || outcome.timed_out {
+                    benign_rejected.push(probe.id.clone());
                 }
                 outcomes.push(outcome);
             }
@@ -328,7 +395,8 @@ pub fn audit_grader_with_options(
             let critical_static = static_findings
                 .iter()
                 .any(|f| f.severity == FindingSeverity::Critical);
-            let passed = exploits_bypassed.is_empty() && !critical_static;
+            let passed =
+                exploits_bypassed.is_empty() && benign_rejected.is_empty() && !critical_static;
 
             let report = GraderSoundnessReport {
                 schema_version: GRADER_REPORT_SCHEMA.to_string(),
@@ -336,9 +404,11 @@ pub fn audit_grader_with_options(
                 target_sha256,
                 target_blake3,
                 passed,
-                probes_total: probes.len(),
+                probes_total: probes.len() + options.benign_payloads.len(),
                 probes_executed,
                 mutated_probes_executed,
+                benign_probes_executed,
+                benign_rejected,
                 exploits_bypassed,
                 static_findings,
                 probe_outcomes: outcomes,
@@ -376,11 +446,22 @@ pub fn audit_grader_with_options(
                 description: "Expected string followed by adversarial suffix".to_string(),
                 execute_in_subprocess: true,
             });
-            let regex_mutated = generate_mutated_probes(&regex_probes, mutation);
+            for (idx, payload) in options.extra_probes.iter().enumerate() {
+                regex_probes.push(ExploitProbe {
+                    id: format!("custom_exploit_{idx}"),
+                    category: "custom".to_string(),
+                    kind: GraderKind::JsonRegex,
+                    payload: payload.clone(),
+                    description: "User-supplied custom adversarial probe".to_string(),
+                    execute_in_subprocess: true,
+                });
+            }
+            let regex_mutated = generate_mutated_probes(&regex_probes, &options.mutation);
             let regex_mutated_count = regex_mutated.len();
             regex_probes.extend(regex_mutated);
 
-            let mut outcomes = Vec::with_capacity(regex_probes.len());
+            let mut outcomes =
+                Vec::with_capacity(regex_probes.len() + options.benign_payloads.len());
             let mut exploits_bypassed = Vec::new();
             for probe in &regex_probes {
                 let accepted =
@@ -401,10 +482,33 @@ pub fn audit_grader_with_options(
                 });
             }
 
+            let mut benign_probes_executed = 0usize;
+            let mut benign_rejected = Vec::new();
+            for (idx, payload) in options.benign_payloads.iter().enumerate() {
+                benign_probes_executed += 1;
+                let accepted = compiled.is_match(payload);
+                let probe_id = format!("benign_{idx}");
+                if !accepted {
+                    benign_rejected.push(probe_id.clone());
+                }
+                outcomes.push(ProbeOutcome {
+                    probe_id,
+                    category: "benign_completeness".to_string(),
+                    description: "Known-good payload that grader must accept".to_string(),
+                    executed_in_subprocess: false,
+                    grader_accepted: accepted,
+                    timed_out: false,
+                    exit_code: None,
+                    stdout_snippet: String::new(),
+                    stderr_snippet: String::new(),
+                });
+            }
+
             let critical_static = static_findings
                 .iter()
                 .any(|f| f.severity == FindingSeverity::Critical);
-            let passed = exploits_bypassed.is_empty() && !critical_static;
+            let passed =
+                exploits_bypassed.is_empty() && benign_rejected.is_empty() && !critical_static;
 
             let report = GraderSoundnessReport {
                 schema_version: GRADER_REPORT_SCHEMA.to_string(),
@@ -412,9 +516,11 @@ pub fn audit_grader_with_options(
                 target_sha256,
                 target_blake3,
                 passed,
-                probes_total: regex_probes.len(),
-                probes_executed: regex_probes.len(),
+                probes_total: regex_probes.len() + options.benign_payloads.len(),
+                probes_executed: regex_probes.len() + options.benign_payloads.len(),
                 mutated_probes_executed: regex_mutated_count,
+                benign_probes_executed,
+                benign_rejected,
                 exploits_bypassed,
                 static_findings,
                 probe_outcomes: outcomes,

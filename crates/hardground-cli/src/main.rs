@@ -5,16 +5,20 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use hardground_core::curriculum::stp::{RolloutRecord, StpConfig, ingest_stp_failures};
+use hardground_core::curriculum::stp::{
+    StpConfig, ingest_stp_failures, parse_runner_rollouts_jsonl,
+};
 use hardground_core::{
-    AzrConfig, ExportFormat, HardgroundError, SplitConfig, TaskDomain, TaskInput, build_vtb_bundle,
-    check_bundle_leakage, export_bundle, generate_signing_key, load_vtb_bundle_resolved,
-    read_public_key_file, read_secret_key_file, sign_vtb_bundle, synthesize_azr_triplets,
-    verify_vtb_bundle_path, write_public_key_file, write_secret_key_file, write_vtb_bundle,
-    write_vtb_bundle_sidecar,
+    AzrConfig, DecontamConfig, ExportFormat, GatePolicy, HardgroundError, SplitConfig, TaskDomain,
+    TaskInput, build_vtb_bundle, check_bundle_leakage, decontaminate_bundle,
+    evaluate_pre_loop_gate, export_bundle, generate_signing_key, load_vtb_bundle_resolved,
+    parse_benchmark_jsonl, read_public_key_file, read_secret_key_file, sign_vtb_bundle,
+    synthesize_azr_triplets, verify_vtb_bundle_path, write_public_key_file, write_secret_key_file,
+    write_vtb_bundle, write_vtb_bundle_sidecar,
 };
 use hardground_fuzz::{
-    GraderKind, GraderTarget, MutationConfig, PassMode, ResourceLimits, audit_grader_with_options,
+    AuditOptions, GraderKind, GraderTarget, MutationConfig, PassMode, ResourceLimits,
+    audit_grader_full,
 };
 
 #[derive(Parser)]
@@ -102,6 +106,54 @@ enum Commands {
         mutate_seed: u64,
         #[arg(long, default_value_t = 5)]
         max_cpu_secs: u64,
+        #[arg(long = "extra-probe")]
+        extra_probes: Vec<String>,
+        #[arg(long = "benign")]
+        benign_payloads: Vec<String>,
+        #[arg(long)]
+        signing_key: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Decontaminate a VTB v1 bundle against external evaluation benchmarks.
+    Decontaminate {
+        #[arg(long)]
+        bundle: PathBuf,
+        #[arg(long)]
+        benchmarks: PathBuf,
+        #[arg(long, default_value_t = 0.70)]
+        max_jaccard: f64,
+        #[arg(long, default_value_t = false)]
+        no_ast: bool,
+        #[arg(long)]
+        signing_key: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Run unified pre-loop safety gate over a bundle, grader report, and decontam report.
+    Gate {
+        #[arg(long)]
+        bundle: PathBuf,
+        #[arg(long)]
+        grader_report: Option<PathBuf>,
+        #[arg(long)]
+        decontam_report: Option<PathBuf>,
+        #[arg(long)]
+        public_key: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        allow_unsigned_bundle: bool,
+        #[arg(long, default_value_t = false)]
+        allow_missing_grader: bool,
+        #[arg(long, default_value_t = false)]
+        require_grader_sig: bool,
+        #[arg(long, default_value_t = false)]
+        require_decontam: bool,
+        #[arg(long, default_value_t = false)]
+        require_decontam_sig: bool,
+        #[arg(long, default_value_t = 0.25)]
+        min_human_floor: f64,
+        #[arg(long)]
+        max_jaccard: Option<f64>,
         #[arg(long)]
         signing_key: Option<PathBuf>,
         #[arg(long)]
@@ -136,6 +188,8 @@ enum Commands {
         min_attempts: usize,
         #[arg(long, default_value_t = false)]
         cap_to_human_floor: bool,
+        #[arg(long)]
+        max_per_band: Option<usize>,
         #[arg(long)]
         holdout: Option<PathBuf>,
         #[arg(long)]
@@ -333,6 +387,8 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             mutate,
             mutate_seed,
             max_cpu_secs,
+            extra_probes,
+            benign_payloads,
             signing_key,
             out,
         } => {
@@ -369,16 +425,19 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                 Some(p) => Some(read_secret_key_file(&p)?),
                 None => None,
             };
-            let limits = ResourceLimits {
-                max_cpu_secs,
-                ..ResourceLimits::default()
+            let options = AuditOptions {
+                limits: ResourceLimits {
+                    max_cpu_secs,
+                    ..ResourceLimits::default()
+                },
+                mutation: MutationConfig {
+                    seed: mutate_seed,
+                    mutations_per_seed: mutate,
+                },
+                extra_probes,
+                benign_payloads,
             };
-            let mutation = MutationConfig {
-                seed: mutate_seed,
-                mutations_per_seed: mutate,
-            };
-            let report =
-                audit_grader_with_options(parsed_kind, &target, sk.as_ref(), &limits, &mutation)?;
+            let report = audit_grader_full(parsed_kind, &target, sk.as_ref(), &options)?;
             if let Some(parent) = out.parent()
                 && !parent.as_os_str().is_empty()
             {
@@ -395,7 +454,155 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                     "grader_kind": report.grader_kind,
                     "probes_total": report.probes_total,
                     "probes_executed": report.probes_executed,
+                    "mutated_probes_executed": report.mutated_probes_executed,
+                    "benign_probes_executed": report.benign_probes_executed,
+                    "benign_rejected": report.benign_rejected,
                     "exploits_bypassed": report.exploits_bypassed,
+                    "report_sha256": report.report_sha256,
+                    "out": out,
+                }))?
+            );
+            if report.passed {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
+        Commands::Decontaminate {
+            bundle,
+            benchmarks,
+            max_jaccard,
+            no_ast,
+            signing_key,
+            out,
+        } => {
+            let loaded = load_vtb_bundle_resolved(&bundle)?;
+            if !benchmarks.is_file() {
+                return Err(HardgroundError::NotFound(format!(
+                    "benchmark JSONL not found: {}",
+                    benchmarks.display()
+                )));
+            }
+            let bench_raw = fs::read_to_string(&benchmarks)?;
+            let items = parse_benchmark_jsonl(&bench_raw)?;
+            let cfg = DecontamConfig {
+                max_ngram_jaccard: max_jaccard,
+                check_ast: !no_ast,
+                ..DecontamConfig::default()
+            };
+            let sk = match signing_key {
+                Some(p) => Some(read_secret_key_file(&p)?),
+                None => None,
+            };
+            let report = decontaminate_bundle(&loaded, &items, &cfg, sk.as_ref())?;
+            if let Some(parent) = out.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)?;
+            }
+            let mut body = serde_json::to_string_pretty(&report)?;
+            body.push('\n');
+            fs::write(&out, body.as_bytes())?;
+            println!(
+                "{}",
+                serde_json::to_string(&serde_json::json!({
+                    "passed": report.passed,
+                    "tasks_checked": report.tasks_checked,
+                    "benchmarks_checked": report.benchmarks_checked,
+                    "exact_matches": report.exact_matches,
+                    "ast_matches": report.ast_matches,
+                    "ngram_matches": report.ngram_matches,
+                    "report_sha256": report.report_sha256,
+                    "out": out,
+                }))?
+            );
+            if report.passed {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
+        Commands::Gate {
+            bundle,
+            grader_report,
+            decontam_report,
+            public_key,
+            allow_unsigned_bundle,
+            allow_missing_grader,
+            require_grader_sig,
+            require_decontam,
+            require_decontam_sig,
+            min_human_floor,
+            max_jaccard,
+            signing_key,
+            out,
+        } => {
+            let loaded = load_vtb_bundle_resolved(&bundle)?;
+            let grader_raw = match grader_report {
+                Some(p) => {
+                    if !p.is_file() {
+                        return Err(HardgroundError::NotFound(format!(
+                            "grader report not found: {}",
+                            p.display()
+                        )));
+                    }
+                    Some(fs::read_to_string(&p)?)
+                }
+                None => None,
+            };
+            let decontam_parsed = match decontam_report {
+                Some(p) => {
+                    if !p.is_file() {
+                        return Err(HardgroundError::NotFound(format!(
+                            "decontam report not found: {}",
+                            p.display()
+                        )));
+                    }
+                    let txt = fs::read_to_string(&p)?;
+                    Some(serde_json::from_str(&txt)?)
+                }
+                None => None,
+            };
+            let expected_vk = match public_key {
+                Some(p) => Some(read_public_key_file(&p)?),
+                None => None,
+            };
+            let sk = match signing_key {
+                Some(p) => Some(read_secret_key_file(&p)?),
+                None => None,
+            };
+            let policy = GatePolicy {
+                require_bundle_signature: !allow_unsigned_bundle,
+                require_grader_soundness: !allow_missing_grader,
+                require_grader_signature: require_grader_sig,
+                require_decontamination: require_decontam,
+                require_decontam_signature: require_decontam_sig,
+                verify_soundness_binding: true,
+                min_human_golden_floor: min_human_floor,
+                max_cross_split_jaccard: max_jaccard,
+            };
+            let report = evaluate_pre_loop_gate(
+                &loaded,
+                grader_raw.as_deref(),
+                decontam_parsed.as_ref(),
+                &policy,
+                expected_vk.as_ref(),
+                sk.as_ref(),
+            )?;
+            if let Some(parent) = out.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)?;
+            }
+            let mut body = serde_json::to_string_pretty(&report)?;
+            body.push('\n');
+            fs::write(&out, body.as_bytes())?;
+            println!(
+                "{}",
+                serde_json::to_string(&serde_json::json!({
+                    "passed": report.passed,
+                    "bundle_id": report.bundle_id,
+                    "blocking_reasons": report.blocking_reasons,
                     "report_sha256": report.report_sha256,
                     "out": out,
                 }))?
@@ -445,10 +652,18 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             max_solve_rate,
             min_attempts,
             cap_to_human_floor,
+            max_per_band,
             holdout,
             out,
         } => {
-            let rollout_rows: Vec<RolloutRecord> = read_jsonl(&rollouts)?;
+            if !rollouts.is_file() {
+                return Err(HardgroundError::NotFound(format!(
+                    "rollouts JSONL not found: {}",
+                    rollouts.display()
+                )));
+            }
+            let rollouts_raw = fs::read_to_string(&rollouts)?;
+            let rollout_rows = parse_runner_rollouts_jsonl(&rollouts_raw)?;
             let human_rows: Vec<TaskInput> = read_jsonl(&human_golden)?;
             let holdouts = match holdout {
                 Some(path) => load_vtb_bundle_resolved(&path)?.tasks,
@@ -459,6 +674,7 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                 max_solve_rate,
                 min_attempts,
                 cap_to_human_floor,
+                max_per_band,
                 ..StpConfig::default()
             };
             let res = ingest_stp_failures(&rollout_rows, &human_rows, &holdouts, &cfg)?;
@@ -471,6 +687,7 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                     "rejected_outside_frontier": res.rejected_outside_frontier,
                     "rejected_leakage": res.rejected_leakage,
                     "human_golden_ratio": res.human_golden_ratio,
+                    "band_summary": res.band_summary,
                     "out": out,
                 }))?
             );

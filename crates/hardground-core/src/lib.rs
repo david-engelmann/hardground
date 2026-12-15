@@ -17,12 +17,25 @@
 
 pub mod crypto;
 pub mod curriculum;
+pub mod decontam;
 pub mod digest;
 pub mod error;
 pub mod export;
+pub mod gate;
 pub mod leakage;
 pub mod schema;
 pub mod splits;
+
+pub use decontam::{
+    BenchmarkItem, DECONTAM_REPORT_DOMAIN, DECONTAM_REPORT_SCHEMA, DecontamConfig, DecontamMatch,
+    DecontaminationReport, decontaminate_bundle, decontaminate_tasks, parse_benchmark_jsonl,
+    verify_decontam_report,
+};
+pub use gate::{
+    GATE_REPORT_DOMAIN, GATE_REPORT_SCHEMA, GateCheckResult, GatePolicy, PreLoopGateReport,
+    attach_grader_soundness_ref, evaluate_pre_loop_gate, verify_gate_report,
+    verify_grader_report_json,
+};
 
 pub use crypto::{
     VTB_SIGN_DOMAIN, generate_signing_key, key_id_from_verifying_key, read_public_key_file,

@@ -59,6 +59,12 @@ pub struct GraderSoundnessReport {
     /// Number of mutated exploit variants evaluated.
     #[serde(default)]
     pub mutated_probes_executed: usize,
+    /// Number of benign completeness payloads evaluated.
+    #[serde(default)]
+    pub benign_probes_executed: usize,
+    /// Benign completeness probe IDs erroneously rejected by the grader.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub benign_rejected: Vec<String>,
     /// Probe IDs that bypassed the grader or timed out.
     pub exploits_bypassed: Vec<String>,
     /// Static analysis findings on the grader source/spec.
@@ -76,6 +82,10 @@ pub struct GraderSoundnessReport {
 
 #[derive(Serialize)]
 struct ReportHashPayload<'a> {
+    #[serde(skip_serializing_if = "is_zero")]
+    benign_probes_executed: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    benign_rejected: &'a Vec<String>,
     exploits_bypassed: &'a [String],
     grader_kind: GraderKind,
     #[serde(skip_serializing_if = "is_zero")]
@@ -96,6 +106,8 @@ fn is_zero(v: &usize) -> bool {
 
 fn canonical_report_bytes(report: &GraderSoundnessReport) -> Result<Vec<u8>, HardgroundError> {
     let payload = ReportHashPayload {
+        benign_probes_executed: report.benign_probes_executed,
+        benign_rejected: &report.benign_rejected,
         exploits_bypassed: &report.exploits_bypassed,
         grader_kind: report.grader_kind,
         mutated_probes_executed: report.mutated_probes_executed,

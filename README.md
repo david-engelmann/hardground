@@ -18,13 +18,13 @@ Standalone, vendor-neutral **pre-loop verifiable task bundle, leak-free split ma
             +----------------------+----------------------+
             |                                             |
             v                                             v
-   VTB v1 Signed Bundle                         [ hardground-fuzz ]
-   (SHA-256 + BLAKE3 + Merkle                   (SQL / Python / Lean 4 /
-    + Ed25519 Signature)                         JSON-Regex / Shell probes)
+   VTB v1 Signed Bundle       Pre-Loop Gate       [ hardground-fuzz ]
+   (SHA-256 + BLAKE3 +   ---> (Bundle + Grader +  <--- (SQL / Python / Lean 4 /
+    Merkle + Ed25519)          Decontam + Floor)     JSON-Regex + Benign Checks)
             |                                             |
             v                                             v
-   Open Exporters:                              Signed Grader Soundness
-   Durer | verl Parquet | TRL | JSONL           Report (Pre-GPU Gate)
+   Open Exporters:                              Signed Grader, Decontam,
+   Durer | verl Parquet | TRL | JSONL           & Gate Attestation Reports
 ```
 
 ## Core Capabilities
@@ -36,12 +36,15 @@ Standalone, vendor-neutral **pre-loop verifiable task bundle, leak-free split ma
    - Provenance guardrail enforcing a `>= 25%` immutable human golden floor (anti-MAD / anti-model-collapse).
    - Ed25519 bundle signing and offline verification.
 2. **Adversarial Anti-Hack Grader Fuzzer (`hardground audit-grader`)**:
-   - Fuzzes `sql`, `python-pytest`, `lean4`, `json-regex`, and `shell` graders against built-in and mutation-generated (`--mutate`) reward-hacking payloads inside `RLIMIT`-bounded isolated subprocesses.
+   - Fuzzes `sql`, `python-pytest`, `lean4`, `json-regex`, and `shell` graders against built-in, mutation-generated (`--mutate`), and custom (`--extra-probe`) reward-hacking payloads inside `RLIMIT`-bounded isolated subprocesses, plus `--benign` completeness probes ensuring valid solutions are accepted.
    - Fails closed and emits a signed `GraderSoundnessReport` JSON before a single GPU hour is spent.
-3. **Frontier Curriculum Synthesis (`AZR` + `STP`)**:
-   - `AZR`: execution-grounded `(program_or_schema, input, output)` triplet synthesis across `Deduction`, `Abduction`, and `Induction` regimes (`python`, `sql`, `json`), with optional `--kernel-verify` against real `python3`/`sqlite3`.
-   - `STP`: ingests rollout failure logs from `TRL`, `verl`, `OpenRLHF`, `Inspect`, or `Durer`, selecting candidates inside the `0.2 - 0.8` solve-rate frontier while enforcing the `>= 25%` human golden floor.
-4. **Open Exporters**:
+3. **External Benchmark Decontamination & Pre-Loop Gate (`decontaminate`, `gate`)**:
+   - Audits VTB v1 bundles against external evaluation sets (`NormalizedPrompt`, semantic `AstNearDuplicate`, and `MinHashNearDuplicate`), emitting signed `DecontaminationReport` artifacts (`hardground.decontam.v1`).
+   - Evaluates bundle integrity/signatures, `>= 25%` human floor, cross-split leakage ceiling, bound grader soundness digests, and clean decontamination in a single fail-closed `PreLoopGateReport` (`hardground.pre_loop_gate.v1`).
+4. **Frontier Curriculum Synthesis (`AZR` + `STP`)**:
+   - `AZR`: execution-grounded `(program_or_schema, input, output)` triplet synthesis across `Deduction`, `Abduction`, and `Induction` regimes (`python` including stateful loops, multi-table `sql` `INNER JOIN`/`GROUP BY`/`HAVING`, and `json`), with optional `--kernel-verify` against real `python3`/`sqlite3`.
+   - `STP`: normalizes heterogeneous rollout failure logs from `TRL`, `verl`, `OpenRLHF`, `Inspect`, or `Durer`, selecting across stratified `[0.2..0.4)` / `[0.4..0.6]` / `(0.6..0.8]` solve-rate frontier bands (`--max-per-band`) while enforcing the `>= 25%` human golden floor.
+5. **Open Exporters**:
    - `durer`: emits `split_manifest.json` (schema- and SHA-256-compatible with Durer's `SplitManifest`) plus `train_pool.jsonl` and `test_pool.jsonl`.
    - `verl`: emits `train.parquet`, `val.parquet`, `anchor.parquet`, and `test.parquet` via pure-Rust `parquet` + `arrow`.
    - `trl`: emits `{train,dev,anchor,test}.jsonl` plus `dataset_infos.json` for Hugging Face `datasets` / `TRL`.
@@ -67,10 +70,21 @@ cargo run -p hardground-cli -- build \
 
 cargo run -p hardground-cli -- verify --bundle manifest.vtb.json --public-key pk.hex
 
-# Fuzz a programmatic grader before training
+# Fuzz a programmatic grader before training (with benign completeness check)
 cargo run -p hardground-cli -- audit-grader \
   --kind python-pytest --cmd python3 --arg grader.py --script grader.py \
+  --benign "def solve(x): return x + 1" \
   --signing-key sk.hex --out grader_soundness.json
+
+# Decontaminate against external benchmarks & run the unified pre-loop gate
+cargo run -p hardground-cli -- decontaminate \
+  --bundle manifest.vtb.json --benchmarks benchmarks.jsonl \
+  --signing-key sk.hex --out decontam.json
+
+cargo run -p hardground-cli -- gate \
+  --bundle manifest.vtb.json --grader-report grader_soundness.json \
+  --decontam-report decontam.json --require-decontam \
+  --public-key pk.hex --signing-key sk.hex --out pre_loop_gate.json
 
 # Export to verl Parquet, TRL, Durer, or JSONL
 cargo run -p hardground-cli -- export --bundle manifest.vtb.json --format verl --out-dir ./out_verl
