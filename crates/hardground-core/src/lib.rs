@@ -52,9 +52,10 @@ pub use schema::{
     BundleIntegrity, BundleSignature, CurriculumRegime, GraderSoundnessRef, GraderSpec,
     LeakageKind, LeakageReport, LeakageViolation, MIN_HUMAN_GOLDEN_FLOOR, ProvenanceSummary,
     SPLIT_NAMES, SplitConfig, SplitName, TaskDigests, TaskDomain, TaskInput, TaskOrigin,
-    TaskProvenance, VTB_SCHEMA_VERSION, VtbBundle, VtbTask,
+    TaskProvenance, TasksSidecarRef, VTB_SCHEMA_VERSION, VtbBundle, VtbTask,
 };
 pub use splits::{
-    PartitionedIndices, build_vtb_bundle, load_vtb_bundle, partition_indices, splitmix64,
-    verify_vtb_bundle, write_vtb_bundle,
+    PartitionedIndices, build_vtb_bundle, load_vtb_bundle, load_vtb_bundle_resolved,
+    partition_indices, splitmix64, verify_vtb_bundle, verify_vtb_bundle_path, write_vtb_bundle,
+    write_vtb_bundle_sidecar,
 };

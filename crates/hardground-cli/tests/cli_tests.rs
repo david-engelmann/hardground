@@ -325,4 +325,87 @@ fn cli_full_positive_and_negative_workflows() {
     assert!(dir.path().join("exp_verl/train.parquet").is_file());
     assert!(dir.path().join("exp_trl/dataset_infos.json").is_file());
     assert!(dir.path().join("exp_jsonl/manifest.vtb.json").is_file());
+
+    // 9. Sidecar build/verify/export + kernel-verified AZR + mutated audit-grader
+    let sc_manifest = dir.path().join("sidecar_dir/manifest.vtb.json");
+    let out = Command::new(cli_bin())
+        .args(["build", "--train"])
+        .arg(&train_path)
+        .arg("--test")
+        .arg(&test_path)
+        .args([
+            "--bundle-id",
+            "cli-sidecar",
+            "--task-suite",
+            "py_suite",
+            "--seed",
+            "7",
+            "--dev-size",
+            "2",
+            "--anchor-size",
+            "2",
+            "--sidecar",
+            "--signing-key",
+        ])
+        .arg(&sk)
+        .arg("--out")
+        .arg(&sc_manifest)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "sidecar build failed: {:?}", out);
+    assert!(dir.path().join("sidecar_dir/tasks.jsonl").is_file());
+
+    let out = Command::new(cli_bin())
+        .args(["verify", "--bundle"])
+        .arg(&sc_manifest)
+        .arg("--public-key")
+        .arg(&pk)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "sidecar verify failed: {:?}", out);
+
+    let sc_azr = dir.path().join("azr_kernel.jsonl");
+    let out = Command::new(cli_bin())
+        .args([
+            "synth-azr",
+            "--domain",
+            "sql",
+            "--count",
+            "6",
+            "--seed",
+            "3",
+            "--kernel-verify",
+            "--out",
+        ])
+        .arg(&sc_azr)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "kernel AZR failed: {:?}", out);
+
+    let mut_rep = dir.path().join("mut_grader.json");
+    let out = Command::new(cli_bin())
+        .args([
+            "audit-grader",
+            "--kind",
+            "json-regex",
+            "--regex",
+            "^42$",
+            "--expected",
+            "42",
+            "--mutate",
+            "2",
+            "--mutate-seed",
+            "11",
+            "--out",
+        ])
+        .arg(&mut_rep)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "mutated audit-grader failed: {:?}",
+        out
+    );
+    let mut_val: Value = serde_json::from_slice(&fs::read(&mut_rep).unwrap()).unwrap();
+    assert!(mut_val["mutated_probes_executed"].as_u64().unwrap() > 0);
 }

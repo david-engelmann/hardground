@@ -7,12 +7,15 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use hardground_core::curriculum::stp::{RolloutRecord, StpConfig, ingest_stp_failures};
 use hardground_core::{
-    AzrConfig, ExportFormat, HardgroundError, SplitConfig, TaskDomain, TaskInput, VtbBundle,
-    build_vtb_bundle, check_bundle_leakage, export_bundle, generate_signing_key, load_vtb_bundle,
+    AzrConfig, ExportFormat, HardgroundError, SplitConfig, TaskDomain, TaskInput, build_vtb_bundle,
+    check_bundle_leakage, export_bundle, generate_signing_key, load_vtb_bundle_resolved,
     read_public_key_file, read_secret_key_file, sign_vtb_bundle, synthesize_azr_triplets,
-    verify_vtb_bundle, write_public_key_file, write_secret_key_file, write_vtb_bundle,
+    verify_vtb_bundle_path, write_public_key_file, write_secret_key_file, write_vtb_bundle,
+    write_vtb_bundle_sidecar,
 };
-use hardground_fuzz::{GraderKind, GraderTarget, PassMode, audit_grader};
+use hardground_fuzz::{
+    GraderKind, GraderTarget, MutationConfig, PassMode, ResourceLimits, audit_grader_with_options,
+};
 
 #[derive(Parser)]
 #[command(
@@ -56,6 +59,8 @@ enum Commands {
         max_jaccard: f64,
         #[arg(long)]
         signing_key: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        sidecar: bool,
         #[arg(long)]
         out: PathBuf,
     },
@@ -91,6 +96,12 @@ enum Commands {
         expected: Option<String>,
         #[arg(long, default_value_t = 1500)]
         timeout_ms: u64,
+        #[arg(long, default_value_t = 0)]
+        mutate: usize,
+        #[arg(long, default_value_t = 0)]
+        mutate_seed: u64,
+        #[arg(long, default_value_t = 5)]
+        max_cpu_secs: u64,
         #[arg(long)]
         signing_key: Option<PathBuf>,
         #[arg(long)]
@@ -104,6 +115,8 @@ enum Commands {
         count: usize,
         #[arg(long, default_value_t = 0)]
         seed: u64,
+        #[arg(long, default_value_t = false)]
+        kernel_verify: bool,
         #[arg(long)]
         holdout: Option<PathBuf>,
         #[arg(long)]
@@ -232,6 +245,7 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             exclude_tail,
             max_jaccard,
             signing_key,
+            sidecar,
             out,
         } => {
             let train_pool: Vec<TaskInput> = read_jsonl(&train)?;
@@ -246,11 +260,18 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             };
             let mut bundle =
                 build_vtb_bundle(&bundle_id, &task_suite, &train_pool, &test_pool, &cfg, None)?;
-            if let Some(sk_path) = signing_key {
-                let sk = read_secret_key_file(&sk_path)?;
-                sign_vtb_bundle(&mut bundle, &sk)?;
+            let sk = match signing_key {
+                Some(sk_path) => Some(read_secret_key_file(&sk_path)?),
+                None => None,
+            };
+            if sidecar {
+                bundle = write_vtb_bundle_sidecar(&bundle, &out, "tasks.jsonl", sk.as_ref())?;
+            } else {
+                if let Some(ref key) = sk {
+                    sign_vtb_bundle(&mut bundle, key)?;
+                }
+                write_vtb_bundle(&bundle, &out)?;
             }
-            write_vtb_bundle(&bundle, &out)?;
             println!(
                 "{}",
                 serde_json::to_string(&serde_json::json!({
@@ -260,18 +281,18 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                     "manifest_blake3": bundle.integrity.manifest_blake3,
                     "human_golden_ratio": bundle.provenance_summary.human_golden_ratio,
                     "counts_by_split": bundle.provenance_summary.counts_by_split,
+                    "sidecar": bundle.tasks_sidecar,
                     "out": out,
                 }))?
             );
             Ok(ExitCode::SUCCESS)
         }
         Commands::Verify { bundle, public_key } => {
-            let loaded: VtbBundle = load_vtb_bundle(&bundle)?;
             let vk = match public_key {
                 Some(p) => Some(read_public_key_file(&p)?),
                 None => None,
             };
-            verify_vtb_bundle(&loaded, vk.as_ref())?;
+            let loaded = verify_vtb_bundle_path(&bundle, vk.as_ref())?;
             println!(
                 "{}",
                 serde_json::to_string(&serde_json::json!({
@@ -287,7 +308,7 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             bundle,
             max_jaccard,
         } => {
-            let loaded = load_vtb_bundle(&bundle)?;
+            let loaded = load_vtb_bundle_resolved(&bundle)?;
             let mut cfg = loaded.split_config.clone();
             if let Some(mj) = max_jaccard {
                 cfg.max_cross_split_jaccard = mj;
@@ -309,6 +330,9 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             regex,
             expected,
             timeout_ms,
+            mutate,
+            mutate_seed,
+            max_cpu_secs,
             signing_key,
             out,
         } => {
@@ -345,7 +369,16 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                 Some(p) => Some(read_secret_key_file(&p)?),
                 None => None,
             };
-            let report = audit_grader(parsed_kind, &target, sk.as_ref())?;
+            let limits = ResourceLimits {
+                max_cpu_secs,
+                ..ResourceLimits::default()
+            };
+            let mutation = MutationConfig {
+                seed: mutate_seed,
+                mutations_per_seed: mutate,
+            };
+            let report =
+                audit_grader_with_options(parsed_kind, &target, sk.as_ref(), &limits, &mutation)?;
             if let Some(parent) = out.parent()
                 && !parent.as_os_str().is_empty()
             {
@@ -377,17 +410,19 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             domain,
             count,
             seed,
+            kernel_verify,
             holdout,
             out,
         } => {
             let holdouts = match holdout {
-                Some(path) => load_vtb_bundle(&path)?.tasks,
+                Some(path) => load_vtb_bundle_resolved(&path)?.tasks,
                 None => Vec::new(),
             };
             let cfg = AzrConfig {
                 domain: parse_domain(&domain)?,
                 count,
                 seed,
+                kernel_verify,
                 ..AzrConfig::default()
             };
             let triplets = synthesize_azr_triplets(&cfg, &holdouts)?;
@@ -397,6 +432,7 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                 serde_json::to_string(&serde_json::json!({
                     "status": "ok",
                     "count": triplets.len(),
+                    "kernel_verify": kernel_verify,
                     "out": out,
                 }))?
             );
@@ -415,7 +451,7 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             let rollout_rows: Vec<RolloutRecord> = read_jsonl(&rollouts)?;
             let human_rows: Vec<TaskInput> = read_jsonl(&human_golden)?;
             let holdouts = match holdout {
-                Some(path) => load_vtb_bundle(&path)?.tasks,
+                Some(path) => load_vtb_bundle_resolved(&path)?.tasks,
                 None => Vec::new(),
             };
             let cfg = StpConfig {
@@ -445,8 +481,7 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             format,
             out_dir,
         } => {
-            let loaded = load_vtb_bundle(&bundle)?;
-            verify_vtb_bundle(&loaded, None)?;
+            let loaded = verify_vtb_bundle_path(&bundle, None)?;
             let fmt = ExportFormat::parse(&format)?;
             let summary = export_bundle(&loaded, fmt, &out_dir)?;
             println!("{}", serde_json::to_string(&summary)?);

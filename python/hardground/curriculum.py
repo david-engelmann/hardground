@@ -15,10 +15,11 @@ def synthesize_azr(
     *,
     seed: int = 0,
     holdout_bundle: dict[str, Any] | None = None,
+    kernel_verify: bool = False,
 ) -> list[dict[str, Any]]:
     """Synthesize execution-grounded AZR triplets across Deduction, Abduction, and Induction."""
     holdout_raw = json.dumps(holdout_bundle) if holdout_bundle is not None else None
-    raw = _native.synth_azr_json(domain, count, seed, holdout_raw)
+    raw = _native.synth_azr_json(domain, count, seed, holdout_raw, kernel_verify)
     return list(json.loads(raw))
 
 

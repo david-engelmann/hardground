@@ -57,9 +57,31 @@ def save_bundle(bundle: dict[str, Any], path: str | Path) -> Path:
     return out
 
 
-def load_bundle(path: str | Path, *, public_key_hex: str | None = None) -> dict[str, Any]:
-    """Load and verify a VTB v1 bundle from `path`."""
-    p = Path(path)
-    raw = p.read_text(encoding="utf-8")
-    _native.verify_bundle_json(raw, public_key_hex)
+def save_bundle_sidecar(
+    bundle: dict[str, Any],
+    manifest_path: str | Path,
+    *,
+    sidecar_filename: str = "tasks.jsonl",
+    signing_key_hex: str | None = None,
+) -> dict[str, Any]:
+    """Stream tasks to an external JSONL sidecar and write a compact signed manifest."""
+    raw = _native.write_bundle_sidecar(
+        json.dumps(bundle),
+        str(manifest_path),
+        sidecar_filename,
+        signing_key_hex,
+    )
     return dict(json.loads(raw))
+
+
+def load_bundle(path: str | Path, *, public_key_hex: str | None = None) -> dict[str, Any]:
+    """Load and verify a VTB v1 bundle (inline or sidecar) from `path`."""
+    raw = _native.verify_bundle_path(str(path), public_key_hex)
+    return dict(json.loads(raw))
+
+
+def load_bundle_sidecar(
+    manifest_path: str | Path, *, public_key_hex: str | None = None
+) -> dict[str, Any]:
+    """Load, verify, and hydrate a sidecar VTB v1 bundle from `manifest_path`."""
+    return load_bundle(manifest_path, public_key_hex=public_key_hex)

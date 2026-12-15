@@ -7,10 +7,12 @@ use hardground_core::{
     AzrConfig, ExportFormat, HardgroundError, SplitConfig, TaskDomain, TaskInput, VtbBundle,
     blake3_hex, build_vtb_bundle, check_bundle_leakage, export_bundle, generate_signing_key,
     key_id_from_verifying_key, sha256_hex, sign_vtb_bundle, signing_key_from_hex,
-    synthesize_azr_triplets, verify_vtb_bundle, verifying_key_from_hex,
+    synthesize_azr_triplets, verify_vtb_bundle, verify_vtb_bundle_path, verifying_key_from_hex,
+    write_vtb_bundle_sidecar,
 };
 use hardground_fuzz::{
-    GraderKind, GraderSoundnessReport, GraderTarget, PassMode, audit_grader, verify_grader_report,
+    GraderKind, GraderSoundnessReport, GraderTarget, MutationConfig, PassMode, ResourceLimits,
+    audit_grader, audit_grader_with_options, verify_grader_report,
 };
 use pyo3::exceptions::{PyFileNotFoundError, PyValueError};
 use pyo3::prelude::*;
@@ -123,6 +125,47 @@ fn py_verify_bundle_json(bundle_json: &str, public_key_hex: Option<&str>) -> PyR
 }
 
 #[pyfunction]
+#[pyo3(name = "write_bundle_sidecar", signature = (
+    bundle_json,
+    manifest_path,
+    sidecar_filename = "tasks.jsonl",
+    signing_key_hex = None
+))]
+fn py_write_bundle_sidecar(
+    bundle_json: &str,
+    manifest_path: &str,
+    sidecar_filename: &str,
+    signing_key_hex: Option<&str>,
+) -> PyResult<String> {
+    let bundle: VtbBundle =
+        serde_json::from_str(bundle_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let sk = match signing_key_hex {
+        Some(h) => Some(signing_key_from_hex(h).map_err(map_err)?),
+        None => None,
+    };
+    let manifest = write_vtb_bundle_sidecar(
+        &bundle,
+        Path::new(manifest_path),
+        sidecar_filename,
+        sk.as_ref(),
+    )
+    .map_err(map_err)?;
+    serde_json::to_string(&manifest).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "verify_bundle_path", signature = (manifest_path, public_key_hex = None))]
+fn py_verify_bundle_path(manifest_path: &str, public_key_hex: Option<&str>) -> PyResult<String> {
+    let vk = match public_key_hex {
+        Some(h) => Some(verifying_key_from_hex(h).map_err(map_err)?),
+        None => None,
+    };
+    let hydrated =
+        verify_vtb_bundle_path(Path::new(manifest_path), vk.as_ref()).map_err(map_err)?;
+    serde_json::to_string(&hydrated).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
 #[pyo3(name = "leak_check_bundle_json", signature = (bundle_json, max_jaccard = None))]
 fn py_leak_check_bundle_json(bundle_json: &str, max_jaccard: Option<f64>) -> PyResult<String> {
     let bundle: VtbBundle =
@@ -143,7 +186,10 @@ fn py_leak_check_bundle_json(bundle_json: &str, max_jaccard: Option<f64>) -> PyR
     script_path = None,
     timeout_ms = 1500,
     pass_mode = "exit_code",
-    signing_key_hex = None
+    signing_key_hex = None,
+    mutations_per_seed = 0,
+    mutate_seed = 0,
+    max_cpu_secs = 5
 ))]
 #[allow(clippy::too_many_arguments)]
 fn py_audit_grader_command_json(
@@ -154,6 +200,9 @@ fn py_audit_grader_command_json(
     timeout_ms: u64,
     pass_mode: &str,
     signing_key_hex: Option<&str>,
+    mutations_per_seed: usize,
+    mutate_seed: u64,
+    max_cpu_secs: u64,
 ) -> PyResult<String> {
     let parsed_kind = GraderKind::parse(kind).map_err(map_err)?;
     let parsed_pass_mode = match pass_mode.trim().to_ascii_lowercase().as_str() {
@@ -176,7 +225,16 @@ fn py_audit_grader_command_json(
         timeout_ms,
         pass_mode: parsed_pass_mode,
     };
-    let report = audit_grader(parsed_kind, &target, sk.as_ref()).map_err(map_err)?;
+    let limits = ResourceLimits {
+        max_cpu_secs,
+        ..ResourceLimits::default()
+    };
+    let mutation = MutationConfig {
+        seed: mutate_seed,
+        mutations_per_seed,
+    };
+    let report = audit_grader_with_options(parsed_kind, &target, sk.as_ref(), &limits, &mutation)
+        .map_err(map_err)?;
     serde_json::to_string(&report).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
@@ -220,13 +278,15 @@ fn py_verify_grader_report_json(report_json: &str, public_key_hex: Option<&str>)
     domain,
     count,
     seed = 0,
-    holdout_bundle_json = None
+    holdout_bundle_json = None,
+    kernel_verify = false
 ))]
 fn py_synth_azr_json(
     domain: &str,
     count: usize,
     seed: u64,
     holdout_bundle_json: Option<&str>,
+    kernel_verify: bool,
 ) -> PyResult<String> {
     let holdouts = match holdout_bundle_json {
         Some(raw) => {
@@ -240,6 +300,7 @@ fn py_synth_azr_json(
         domain: parse_domain(domain)?,
         count,
         seed,
+        kernel_verify,
         ..AzrConfig::default()
     };
     let triplets = synthesize_azr_triplets(&cfg, &holdouts).map_err(map_err)?;
@@ -301,6 +362,8 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_keygen_json, m)?)?;
     m.add_function(wrap_pyfunction!(py_build_bundle_json, m)?)?;
     m.add_function(wrap_pyfunction!(py_verify_bundle_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_write_bundle_sidecar, m)?)?;
+    m.add_function(wrap_pyfunction!(py_verify_bundle_path, m)?)?;
     m.add_function(wrap_pyfunction!(py_leak_check_bundle_json, m)?)?;
     m.add_function(wrap_pyfunction!(py_audit_grader_command_json, m)?)?;
     m.add_function(wrap_pyfunction!(py_audit_grader_regex_json, m)?)?;

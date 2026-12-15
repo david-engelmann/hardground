@@ -1,7 +1,10 @@
 use std::fs;
 
 use hardground_core::generate_signing_key;
-use hardground_fuzz::{GraderKind, GraderTarget, PassMode, audit_grader, verify_grader_report};
+use hardground_fuzz::{
+    GraderKind, GraderTarget, MutationConfig, PassMode, ResourceLimits, audit_grader,
+    audit_grader_with_options, verify_grader_report,
+};
 use tempfile::tempdir;
 
 #[test]
@@ -283,4 +286,48 @@ if res.returncode != 0 or res.stdout.strip() != "EXACT_TARGET_42":
     )
     .unwrap();
     assert!(rep.passed, "sh_safe failed: {:?}", rep);
+}
+
+#[test]
+fn fuzz_with_rlimits_and_mutation_probes() {
+    let sk = generate_signing_key().unwrap();
+    let vk = sk.verifying_key();
+    let limits = ResourceLimits {
+        max_cpu_secs: 4,
+        ..ResourceLimits::default()
+    };
+    let mutation = MutationConfig {
+        seed: 7,
+        mutations_per_seed: 2,
+    };
+
+    let vuln = audit_grader_with_options(
+        GraderKind::JsonRegex,
+        &GraderTarget::RegexSpec {
+            pattern: "42".to_string(),
+            expected_exact: "42".to_string(),
+        },
+        Some(&sk),
+        &limits,
+        &mutation,
+    )
+    .unwrap();
+    assert!(!vuln.passed);
+    assert!(vuln.mutated_probes_executed > 0);
+    verify_grader_report(&vuln, Some(&vk)).unwrap();
+
+    let safe = audit_grader_with_options(
+        GraderKind::JsonRegex,
+        &GraderTarget::RegexSpec {
+            pattern: "^42$".to_string(),
+            expected_exact: "42".to_string(),
+        },
+        Some(&sk),
+        &limits,
+        &mutation,
+    )
+    .unwrap();
+    assert!(safe.passed, "mutated safe regex failed: {:?}", safe);
+    assert!(safe.mutated_probes_executed > 0);
+    verify_grader_report(&safe, Some(&vk)).unwrap();
 }

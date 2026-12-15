@@ -1,6 +1,8 @@
 //! Exact, n-gram / MinHash, and structural AST cross-split leakage detection.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use serde_json::Value;
 
 use crate::digest::blake3_hex;
 use crate::schema::{
@@ -284,7 +286,29 @@ fn canonical_ast_tokens(domain: TaskDomain, text: &str) -> Vec<String> {
             i += 1;
             continue;
         }
-        // Strip comments: #, --, //, /* ... */, /- ... -/
+        // Strip comments and docstrings: #, --, //, /* ... */, /- ... -/, """...""", '''...'''
+        if domain == TaskDomain::Python
+            && i + 2 < n
+            && ((ch == '"' && chars[i + 1] == '"' && chars[i + 2] == '"')
+                || (ch == '\'' && chars[i + 1] == '\'' && chars[i + 2] == '\''))
+        {
+            let quote = ch;
+            i += 3;
+            while i + 2 < n
+                && !(chars[i] == quote && chars[i + 1] == quote && chars[i + 2] == quote)
+            {
+                if chars[i] == '\\' && i + 1 < n {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            i = (i + 3).min(n);
+            if !matches!(tokens.last().map(String::as_str), None | Some(":")) {
+                tokens.push("<STR>".to_string());
+            }
+            continue;
+        }
         if (ch == '#' && matches!(domain, TaskDomain::Python | TaskDomain::Shell))
             || (ch == '-'
                 && i + 1 < n
@@ -373,14 +397,41 @@ fn canonical_ast_tokens(domain: TaskDomain, text: &str) -> Vec<String> {
             continue;
         }
 
-        // Two-char operators
+        // Two-char operators and Python augmented assignment expansion
         if i + 1 < n {
             let two: String = [ch, chars[i + 1]].iter().collect();
+            if domain == TaskDomain::Python
+                && matches!(two.as_str(), "+=" | "-=" | "*=" | "%=" | "^=" | "&=" | "|=")
+                && let Some(lhs) = tokens.last().cloned()
+            {
+                let op = two[..1].to_string();
+                tokens.push("=".to_string());
+                tokens.push(lhs);
+                tokens.push(op);
+                i += 2;
+                continue;
+            }
+            if domain == TaskDomain::Python
+                && i + 2 < n
+                && two == "//"
+                && chars[i + 2] == '='
+                && let Some(lhs) = tokens.last().cloned()
+            {
+                tokens.push("=".to_string());
+                tokens.push(lhs);
+                tokens.push("//".to_string());
+                i += 3;
+                continue;
+            }
             if matches!(
                 two.as_str(),
-                "==" | "!=" | "<=" | ">=" | "//" | "**" | "->" | "=>" | "&&" | "||" | "::"
+                "==" | "!=" | "<=" | ">=" | "//" | "**" | "->" | "=>" | "&&" | "||" | "::" | "<>"
             ) {
-                tokens.push(two);
+                tokens.push(if domain == TaskDomain::Sql && two == "<>" {
+                    "!=".to_string()
+                } else {
+                    two
+                });
                 i += 2;
                 continue;
             }
@@ -389,11 +440,140 @@ fn canonical_ast_tokens(domain: TaskDomain, text: &str) -> Vec<String> {
         tokens.push(ch.to_string());
         i += 1;
     }
-    tokens
+    normalize_domain_tokens(domain, tokens)
 }
 
-/// Compute a structural alpha-renamed AST/skeleton BLAKE3 fingerprint for `text`.
+fn canonical_json_shape(val: &Value) -> Value {
+    match val {
+        Value::Null => Value::Null,
+        Value::Bool(_) => Value::String("<BOOL>".to_string()),
+        Value::Number(_) => Value::String("<NUM>".to_string()),
+        Value::String(_) => Value::String("<STR>".to_string()),
+        Value::Array(arr) => Value::Array(arr.iter().map(canonical_json_shape).collect()),
+        Value::Object(map) => {
+            let mut sorted = serde_json::Map::new();
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            for k in keys {
+                sorted.insert(k.clone(), canonical_json_shape(&map[k]));
+            }
+            Value::Object(sorted)
+        }
+    }
+}
+
+fn normalize_sql_tokens(mut tokens: Vec<String>) -> Vec<String> {
+    while tokens.last().is_some_and(|t| t == ";") {
+        tokens.pop();
+    }
+    // Normalize `inner join` -> `join`
+    let mut collapsed = Vec::with_capacity(tokens.len());
+    let mut k = 0;
+    while k < tokens.len() {
+        if k + 1 < tokens.len() && tokens[k] == "inner" && tokens[k + 1] == "join" {
+            collapsed.push("join".to_string());
+            k += 2;
+        } else {
+            collapsed.push(tokens[k].clone());
+            k += 1;
+        }
+    }
+    tokens = collapsed;
+
+    // Canonicalize commutative top-level `AND` clauses inside `WHERE ...`
+    let Some(where_pos) = tokens.iter().position(|t| t == "where") else {
+        return tokens;
+    };
+    let end_pos = tokens[where_pos + 1..]
+        .iter()
+        .position(|t| matches!(t.as_str(), "group" | "order" | "having" | "limit" | "union"))
+        .map_or(tokens.len(), |off| where_pos + 1 + off);
+
+    let mut clauses: Vec<Vec<String>> = Vec::new();
+    let mut cur: Vec<String> = Vec::new();
+    let mut depth = 0usize;
+    for tok in &tokens[where_pos + 1..end_pos] {
+        match tok.as_str() {
+            "(" => {
+                depth += 1;
+                cur.push(tok.clone());
+            }
+            ")" => {
+                depth = depth.saturating_sub(1);
+                cur.push(tok.clone());
+            }
+            "and" if depth == 0 => {
+                if !cur.is_empty() {
+                    clauses.push(std::mem::take(&mut cur));
+                }
+            }
+            "or" if depth == 0 => {
+                // Non-pure-AND predicate; keep original order.
+                return tokens;
+            }
+            _ => cur.push(tok.clone()),
+        }
+    }
+    if !cur.is_empty() {
+        clauses.push(cur);
+    }
+    if clauses.len() <= 1 {
+        return tokens;
+    }
+    // Sort predicates using placeholder-agnostic keys so reordered WHERE a = 1 AND b > 2 matches.
+    clauses.sort_by_cached_key(|clause| {
+        clause
+            .iter()
+            .map(|t| {
+                if t.starts_with('v') && t.len() > 1 && t[1..].chars().all(|c| c.is_ascii_digit()) {
+                    "_v".to_string()
+                } else {
+                    t.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut rebuilt = Vec::with_capacity(tokens.len());
+    rebuilt.extend_from_slice(&tokens[..=where_pos]);
+    for (idx, clause) in clauses.into_iter().enumerate() {
+        if idx > 0 {
+            rebuilt.push("and".to_string());
+        }
+        rebuilt.extend(clause);
+    }
+    rebuilt.extend_from_slice(&tokens[end_pos..]);
+    // Re-alpha-rename variable placeholders v0, v1... in canonical order.
+    let mut remap: BTreeMap<String, String> = BTreeMap::new();
+    for tok in &mut rebuilt {
+        if tok.starts_with('v') && tok[1..].chars().all(|c| c.is_ascii_digit()) && tok.len() > 1 {
+            let next = remap.len();
+            let mapped = remap
+                .entry(tok.clone())
+                .or_insert_with(|| format!("v{next}"))
+                .clone();
+            *tok = mapped;
+        }
+    }
+    rebuilt
+}
+
+fn normalize_domain_tokens(domain: TaskDomain, tokens: Vec<String>) -> Vec<String> {
+    match domain {
+        TaskDomain::Sql => normalize_sql_tokens(tokens),
+        _ => tokens,
+    }
+}
+
+/// Compute a structural/semantic alpha-renamed AST/skeleton BLAKE3 fingerprint for `text`.
 pub fn ast_fingerprint(domain: TaskDomain, text: &str) -> String {
+    if domain == TaskDomain::Json
+        && let Ok(val) = serde_json::from_str::<Value>(text)
+    {
+        let shape = canonical_json_shape(&val);
+        if let Ok(bytes) = serde_json::to_vec(&shape) {
+            return blake3_hex(&bytes);
+        }
+    }
     let tokens = canonical_ast_tokens(domain, text);
     blake3_hex(tokens.join(" ").as_bytes())
 }

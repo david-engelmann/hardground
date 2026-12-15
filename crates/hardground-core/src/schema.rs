@@ -374,6 +374,21 @@ pub struct BundleSignature {
     pub signature_hex: String,
 }
 
+/// External streaming sidecar file reference for large VTB v1 bundles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TasksSidecarRef {
+    /// Relative path to the sidecar file from the manifest directory.
+    pub path: String,
+    /// Sidecar format (`jsonl`).
+    pub format: String,
+    /// Number of task records in the sidecar file.
+    pub task_count: usize,
+    /// SHA-256 hex digest of the raw sidecar file bytes.
+    pub sha256: String,
+    /// BLAKE3 hex digest of the raw sidecar file bytes.
+    pub blake3: String,
+}
+
 /// Signed, verifiable VTB v1 task bundle.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VtbBundle {
@@ -396,8 +411,12 @@ pub struct VtbBundle {
     pub grader_soundness_ref: Option<GraderSoundnessRef>,
     /// Mapping from split name to ordered canonical task IDs.
     pub splits: BTreeMap<String, Vec<String>>,
-    /// Materialized tasks across all splits.
+    /// Materialized tasks across all splits (empty when `tasks_sidecar` is used).
+    #[serde(default)]
     pub tasks: Vec<VtbTask>,
+    /// Optional external streaming sidecar reference for large bundles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks_sidecar: Option<TasksSidecarRef>,
     /// Content and Merkle integrity digests.
     pub integrity: BundleIntegrity,
     /// Optional Ed25519 signature over the canonical bundle payload.

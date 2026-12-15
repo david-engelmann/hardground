@@ -19,6 +19,9 @@ def audit_grader_command(
     timeout_ms: int = 1500,
     pass_mode: str = "exit_code",
     signing_key_hex: str | None = None,
+    mutations_per_seed: int = 0,
+    mutate_seed: int = 0,
+    max_cpu_secs: int = 5,
 ) -> dict[str, Any]:
     """Fuzz an out-of-process programmatic grader and return a signed soundness report."""
     sp = str(script_path) if script_path is not None else None
@@ -30,6 +33,9 @@ def audit_grader_command(
         timeout_ms,
         pass_mode,
         signing_key_hex,
+        mutations_per_seed,
+        mutate_seed,
+        max_cpu_secs,
     )
     return dict(json.loads(raw))
 

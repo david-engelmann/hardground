@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "hardground"
-version = "0.1.0"
+version = "0.2.0"
 description = "Standalone pre-loop verifiable task, leak-free split manifest, anti-hack grader fuzzing, and frontier curriculum factory for RLVR and agentic eval"
 readme = "README.md"
 license = "Apache-2.0"

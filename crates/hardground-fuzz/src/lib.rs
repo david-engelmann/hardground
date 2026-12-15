@@ -28,15 +28,17 @@
 //! assert!(safe.passed);
 //! ```
 
+pub mod mutate;
 pub mod payloads;
 pub mod report;
 pub mod runner;
 pub mod static_screen;
 
+pub use mutate::{MutationConfig, generate_mutated_probes};
 pub use payloads::{ExploitProbe, GraderKind, default_probes};
 pub use report::{
     GRADER_REPORT_DOMAIN, GRADER_REPORT_SCHEMA, GraderSoundnessReport, ProbeOutcome,
     verify_grader_report,
 };
-pub use runner::{GraderTarget, PassMode, audit_grader};
+pub use runner::{GraderTarget, PassMode, ResourceLimits, audit_grader, audit_grader_with_options};
 pub use static_screen::{FindingSeverity, StaticFinding, screen_grader_source};

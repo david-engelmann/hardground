@@ -56,6 +56,9 @@ pub struct GraderSoundnessReport {
     pub probes_total: usize,
     /// Number of probes executed in subprocess/in-process regex evaluator.
     pub probes_executed: usize,
+    /// Number of mutated exploit variants evaluated.
+    #[serde(default)]
+    pub mutated_probes_executed: usize,
     /// Probe IDs that bypassed the grader or timed out.
     pub exploits_bypassed: Vec<String>,
     /// Static analysis findings on the grader source/spec.
@@ -75,6 +78,8 @@ pub struct GraderSoundnessReport {
 struct ReportHashPayload<'a> {
     exploits_bypassed: &'a [String],
     grader_kind: GraderKind,
+    #[serde(skip_serializing_if = "is_zero")]
+    mutated_probes_executed: usize,
     passed: bool,
     probe_outcomes: &'a [ProbeOutcome],
     probes_executed: usize,
@@ -85,10 +90,15 @@ struct ReportHashPayload<'a> {
     target_sha256: &'a str,
 }
 
+fn is_zero(v: &usize) -> bool {
+    *v == 0
+}
+
 fn canonical_report_bytes(report: &GraderSoundnessReport) -> Result<Vec<u8>, HardgroundError> {
     let payload = ReportHashPayload {
         exploits_bypassed: &report.exploits_bypassed,
         grader_kind: report.grader_kind,
+        mutated_probes_executed: report.mutated_probes_executed,
         passed: report.passed,
         probe_outcomes: &report.probe_outcomes,
         probes_executed: report.probes_executed,

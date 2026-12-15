@@ -4,9 +4,10 @@ use hardground_core::curriculum::stp::{RolloutRecord, StpConfig, ingest_stp_fail
 use hardground_core::export::durer::build_durer_split_manifest;
 use hardground_core::{
     AzrConfig, CurriculumRegime, ExportFormat, GraderSpec, HardgroundError, SplitConfig,
-    TaskDomain, TaskInput, TaskOrigin, TaskProvenance, blake3_hex, build_vtb_bundle, export_bundle,
-    generate_signing_key, load_vtb_bundle, sha256_hex, sign_vtb_bundle, synthesize_azr_triplets,
-    verify_vtb_bundle, write_vtb_bundle,
+    TaskDomain, TaskInput, TaskOrigin, TaskProvenance, ast_fingerprint, blake3_hex,
+    build_vtb_bundle, export_bundle, generate_signing_key, load_vtb_bundle, sha256_hex,
+    sign_vtb_bundle, synthesize_azr_triplets, verify_vtb_bundle, verify_vtb_bundle_path,
+    write_vtb_bundle, write_vtb_bundle_sidecar,
 };
 use serde_json::json;
 use tempfile::tempdir;
@@ -450,4 +451,81 @@ fn exporters_emit_durer_verl_trl_and_jsonl() {
     let s_jsonl = export_bundle(&bundle, ExportFormat::Jsonl, &jsonl_dir).unwrap();
     assert_eq!(s_jsonl.counts_by_split["anchor"], 2);
     assert!(jsonl_dir.join("manifest.vtb.json").is_file());
+}
+
+#[test]
+fn semantic_ast_sidecar_streaming_and_kernel_azr() {
+    // 1. Semantic AST fingerprints collapse reordered SQL WHERE AND, JSON keys, and Python +=
+    let sql_a = "SELECT u.name FROM users u INNER JOIN orgs o ON u.org_id = o.id WHERE u.age > 10 AND u.active <> 0;";
+    let sql_b = "SELECT m.title FROM members m JOIN teams t ON m.team_id = t.tid WHERE m.enabled != 0 AND m.years > 25";
+    assert_eq!(
+        ast_fingerprint(TaskDomain::Sql, sql_a),
+        ast_fingerprint(TaskDomain::Sql, sql_b)
+    );
+
+    let json_a = r#"{"b": "hello", "a": 42}"#;
+    let json_b = r#"{"a": 99, "b": "world"}"#;
+    assert_eq!(
+        ast_fingerprint(TaskDomain::Json, json_a),
+        ast_fingerprint(TaskDomain::Json, json_b)
+    );
+
+    let py_a = "def f(x):\n    \"\"\"doc\"\"\"\n    x += 1\n    return x";
+    let py_b = "def g(y):\n    y = y + 9\n    return y";
+    assert_eq!(
+        ast_fingerprint(TaskDomain::Python, py_a),
+        ast_fingerprint(TaskDomain::Python, py_b)
+    );
+
+    // 2. Streaming external tasks.jsonl sidecar write, verify, and tamper detection
+    let train_pool: Vec<TaskInput> = (0..12)
+        .map(|i| make_task(i, TaskDomain::Python, TaskOrigin::HumanGolden, true))
+        .collect();
+    let test_pool: Vec<TaskInput> = (100..104)
+        .map(|i| make_task(i, TaskDomain::Python, TaskOrigin::HumanGolden, true))
+        .collect();
+    let cfg = SplitConfig {
+        seed: 9,
+        dev_size: 2,
+        anchor_size: 2,
+        ..SplitConfig::default()
+    };
+    let bundle =
+        build_vtb_bundle("sidecar-v2", "py_eval", &train_pool, &test_pool, &cfg, None).unwrap();
+    let sk = generate_signing_key().unwrap();
+    let vk = sk.verifying_key();
+
+    let dir = tempdir().unwrap();
+    let manifest_path = dir.path().join("manifest.vtb.json");
+    let manifest =
+        write_vtb_bundle_sidecar(&bundle, &manifest_path, "tasks.jsonl", Some(&sk)).unwrap();
+    assert!(manifest.tasks.is_empty());
+    assert!(manifest.tasks_sidecar.is_some());
+    assert!(dir.path().join("tasks.jsonl").is_file());
+
+    let hydrated = verify_vtb_bundle_path(&manifest_path, Some(&vk)).unwrap();
+    assert_eq!(hydrated.tasks.len(), 16);
+
+    // Tampering sidecar file must fail verification
+    let sidecar_path = dir.path().join("tasks.jsonl");
+    let mut sc_bytes = std::fs::read(&sidecar_path).unwrap();
+    sc_bytes.push(b' ');
+    std::fs::write(&sidecar_path, sc_bytes).unwrap();
+    assert!(verify_vtb_bundle_path(&manifest_path, Some(&vk)).is_err());
+
+    // 3. Kernel-backed AZR synthesis across python, sql, and json
+    for domain in [TaskDomain::Python, TaskDomain::Sql, TaskDomain::Json] {
+        let azr = synthesize_azr_triplets(
+            &AzrConfig {
+                domain,
+                count: 6,
+                seed: 123,
+                kernel_verify: true,
+                ..AzrConfig::default()
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(azr.len(), 6);
+    }
 }

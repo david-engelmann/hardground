@@ -12,12 +12,9 @@ permissions:
   packages: write
 
 jobs:
-  pypi:
-    name: Build and Publish Python Package (PyPI)
+  build-wheels-linux:
+    name: Build Linux sdist and manylinux2014 Wheels
     runs-on: ubuntu-latest
-    environment:
-      name: pypi
-      url: https://pypi.org/p/hardground
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -34,12 +31,56 @@ jobs:
           maturin build --release --locked --zig --compatibility manylinux2014 --out dist -i python3.12
           maturin build --release --locked --zig --compatibility manylinux2014 --target aarch64-unknown-linux-gnu --out dist -i python3.12
           ls -la dist/
-      - name: Smoke-test compiled wheel
+      - name: Smoke-test Linux x86_64 wheel
         run: |
           python3 -m venv /tmp/wheel-smoke
           /tmp/wheel-smoke/bin/pip install dist/*manylinux*x86_64*.whl
           cd /tmp
           /tmp/wheel-smoke/bin/python -c "import hardground; print(hardground.version(), hardground.blake3_hex(b'hardground'))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist/*
+
+  build-wheels-macos:
+    name: Build macOS arm64 Wheel
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Maturin
+        run: pip install "maturin>=1.8,<2.0"
+      - name: Build macOS abi3 wheel
+        run: |
+          maturin build --release --locked --out dist -i python3.12
+          ls -la dist/
+      - name: Smoke-test macOS wheel
+        run: |
+          python3 -m venv /tmp/wheel-smoke
+          /tmp/wheel-smoke/bin/pip install dist/*.whl
+          cd /tmp
+          /tmp/wheel-smoke/bin/python -c "import hardground; print(hardground.version(), hardground.blake3_hex(b'hardground'))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: dist/*
+
+  pypi:
+    name: Publish Python Package (PyPI)
+    needs: [build-wheels-linux, build-wheels-macos]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/hardground
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: ls -la dist/
       - name: Publish to PyPI via Trusted Publisher OIDC
         uses: pypa/gh-action-pypi-publish@release/v1
         with:

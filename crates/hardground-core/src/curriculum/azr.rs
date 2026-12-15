@@ -1,5 +1,8 @@
 //! Execution-grounded AZR `(program/schema, input, output)` triplet synthesis.
 
+use std::io::Write;
+use std::process::{Command, Stdio};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -26,6 +29,8 @@ pub struct AzrConfig {
     pub max_holdout_jaccard: f64,
     /// Shingle width for holdout leakage checks.
     pub ngram_size: usize,
+    /// When true, round-trip verify every synthesized triplet against `python3` / `sqlite3` kernels.
+    pub kernel_verify: bool,
 }
 
 impl Default for AzrConfig {
@@ -41,6 +46,7 @@ impl Default for AzrConfig {
             ],
             max_holdout_jaccard: 0.70,
             ngram_size: 5,
+            kernel_verify: false,
         }
     }
 }
@@ -451,6 +457,90 @@ fn regex_escape_digits(s: &str) -> String {
     out
 }
 
+fn verify_batch_with_kernel(tasks: &[TaskInput]) -> Result<(), HardgroundError> {
+    if tasks.is_empty() {
+        return Ok(());
+    }
+    let script = r#"
+import json, sqlite3, sys
+
+tasks = json.load(sys.stdin)
+for t in tasks:
+    dom = t["domain"]
+    ctx = t.get("input_context") or {}
+    regime = ctx.get("regime")
+    ref = t["reference"]
+    if dom == "python":
+        if regime == "deduction":
+            ns = {}
+            exec(ctx["program"], ns)
+            got = ns["solve"](ctx["input"])
+            assert str(got) == ref, f"py deduction {got} != {ref}"
+        elif regime == "abduction":
+            ns = {}
+            exec(ctx["program"], ns)
+            arg = json.loads(ref)
+            got = ns["solve"](arg)
+            assert got == ctx["expected_output"], f"py abduction {got} != {ctx['expected_output']}"
+        elif regime == "induction":
+            ns = {}
+            exec(ref, ns)
+            for x, y in ctx["examples"]:
+                assert ns["solve"](x) == y, f"py induction mismatch on {x}"
+            if "heldout_example" in ctx:
+                hx, hy = ctx["heldout_example"]
+                assert ns["solve"](hx) == hy, f"py heldout mismatch on {hx}"
+    elif dom == "sql":
+        conn = sqlite3.connect(":memory:")
+        conn.executescript(ctx["schema"])
+        rows = ctx["rows"] if regime in ("deduction", "induction") else json.loads(ref)
+        conn.executemany(
+            "INSERT INTO items (id, category, price, qty) VALUES (:id, :category, :price, :qty)",
+            rows,
+        )
+        q = ctx["query"] if regime in ("deduction", "abduction") else ref
+        got = conn.execute(q).fetchone()[0]
+        expected = int(ref) if regime == "deduction" else ctx["expected_output"]
+        assert got == expected, f"sql {regime}: {got} != {expected}"
+    elif dom == "json":
+        if regime in ("deduction", "abduction"):
+            spec = ctx["spec"]
+            data = ctx["input"] if regime == "deduction" else json.loads(ref)
+            min_score = int(spec.rsplit(">=", 1)[1].rstrip(")"))
+            got = sum(r["score"] for r in data["records"] if r["active"] and r["score"] >= min_score)
+            expected = int(ref) if regime == "deduction" else ctx["expected_output"]
+            assert got == expected, f"json {regime}: {got} != {expected}"
+        elif regime == "induction":
+            min_score = int(ref.rsplit(">=", 1)[1].rstrip(")"))
+            got = sum(r["score"] for r in ctx["input"]["records"] if r["active"] and r["score"] >= min_score)
+            assert got == ctx["expected_output"], f"json induction: {got} != {ctx['expected_output']}"
+"#;
+
+    let payload = serde_json::to_vec(tasks)?;
+    let mut child = Command::new("python3")
+        .args(["-I", "-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            HardgroundError::InvalidInput(format!("failed to invoke python3 AZR kernel: {e}"))
+        })?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(&payload)?;
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(HardgroundError::IntegrityMismatch(format!(
+            "AZR kernel verification failed: {}",
+            stderr.trim()
+        )));
+    }
+    Ok(())
+}
+
 /// Synthesize execution-grounded AZR triplets across Deduction, Abduction, and Induction.
 pub fn synthesize_azr_triplets(
     config: &AzrConfig,
@@ -512,6 +602,10 @@ pub fn synthesize_azr_triplets(
             out.len(),
             config.count
         )));
+    }
+
+    if config.kernel_verify {
+        verify_batch_with_kernel(&out)?;
     }
 
     Ok(out)

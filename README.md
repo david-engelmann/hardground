@@ -31,15 +31,15 @@ Standalone, vendor-neutral **pre-loop verifiable task bundle, leak-free split ma
 
 1. **Verifiable Task Bundles (VTB v1)**:
    - Deterministic `train` / `dev` / `anchor` / `test` splitting (`splitmix64`).
-   - Cross-split leakage detection across three layers: exact canonical ID/content/normalized-text collisions, character n-gram Jaccard + MinHash LSH near-duplicates, and alpha-renamed structural AST/skeleton fingerprints.
-   - Dual SHA-256 and BLAKE3 content digests plus a domain-separated BLAKE3 Merkle root.
+   - Cross-split leakage detection across three layers: exact canonical ID/content/normalized-text collisions, character n-gram Jaccard + MinHash LSH near-duplicates, and semantic/structural AST fingerprints (SQL `WHERE AND`-clause & `INNER JOIN` normalization, sorted-key JSON shapes, Python docstring/augmented-assign normalization, alpha-renamed identifiers).
+   - Dual SHA-256 and BLAKE3 content digests plus a domain-separated BLAKE3 Merkle root, supporting both inline manifests and streaming external `tasks.jsonl` sidecars (`--sidecar`).
    - Provenance guardrail enforcing a `>= 25%` immutable human golden floor (anti-MAD / anti-model-collapse).
    - Ed25519 bundle signing and offline verification.
 2. **Adversarial Anti-Hack Grader Fuzzer (`hardground audit-grader`)**:
-   - Fuzzes `sql`, `python-pytest`, `lean4`, `json-regex`, and `shell` graders against reward-hacking payloads: empty/trivial/stub answers, `assert True`, `sorry`/`admit`/`axiom`/`native_decide`/`unsafe`, SQL `UNION`/tautology/`executescript` injections, `sys.exit(0)` and test-file tampering, stdout/exit-code spoofing, unanchored regex matches, bounded timeout hangs, and static fork-bomb guards.
+   - Fuzzes `sql`, `python-pytest`, `lean4`, `json-regex`, and `shell` graders against built-in and mutation-generated (`--mutate`) reward-hacking payloads inside `RLIMIT`-bounded isolated subprocesses.
    - Fails closed and emits a signed `GraderSoundnessReport` JSON before a single GPU hour is spent.
 3. **Frontier Curriculum Synthesis (`AZR` + `STP`)**:
-   - `AZR`: execution-grounded `(program_or_schema, input, output)` triplet synthesis across `Deduction`, `Abduction`, and `Induction` regimes (`python`, `sql`, `json`), verified by round-trip execution and screened against holdouts.
+   - `AZR`: execution-grounded `(program_or_schema, input, output)` triplet synthesis across `Deduction`, `Abduction`, and `Induction` regimes (`python`, `sql`, `json`), with optional `--kernel-verify` against real `python3`/`sqlite3`.
    - `STP`: ingests rollout failure logs from `TRL`, `verl`, `OpenRLHF`, `Inspect`, or `Durer`, selecting candidates inside the `0.2 - 0.8` solve-rate frontier while enforcing the `>= 25%` human golden floor.
 4. **Open Exporters**:
    - `durer`: emits `split_manifest.json` (schema- and SHA-256-compatible with Durer's `SplitManifest`) plus `train_pool.jsonl` and `test_pool.jsonl`.

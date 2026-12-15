@@ -8,12 +8,21 @@ from hardground.bundle import (
     keygen,
     leak_check_bundle,
     load_bundle,
+    load_bundle_sidecar,
     save_bundle,
+    save_bundle_sidecar,
     verify_bundle,
 )
 from hardground.curriculum import ingest_stp, synthesize_azr
 from hardground.exporters import export_bundle
 from hardground.fuzz import audit_grader_command, audit_grader_regex, verify_grader_report
+from hardground.loaders import (
+    to_hf_dataset,
+    to_inspect_samples,
+    to_openrlhf_records,
+    to_trl_records,
+    to_verl_records,
+)
 
 HumanFloorError = _native.HumanFloorError
 IntegrityError = _native.IntegrityError
@@ -48,9 +57,16 @@ __all__ = [
     "keygen",
     "leak_check_bundle",
     "load_bundle",
+    "load_bundle_sidecar",
     "save_bundle",
+    "save_bundle_sidecar",
     "sha256_hex",
     "synthesize_azr",
+    "to_hf_dataset",
+    "to_inspect_samples",
+    "to_openrlhf_records",
+    "to_trl_records",
+    "to_verl_records",
     "verify_bundle",
     "verify_grader_report",
     "version",

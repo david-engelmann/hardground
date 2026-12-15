@@ -14,9 +14,35 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tempfile::tempdir;
 
+use crate::mutate::{MutationConfig, generate_mutated_probes};
 use crate::payloads::{ExploitProbe, GraderKind, default_probes};
 use crate::report::{GRADER_REPORT_SCHEMA, GraderSoundnessReport, ProbeOutcome, finalize_report};
 use crate::static_screen::{FindingSeverity, StaticFinding, screen_grader_source};
+
+/// OS resource limits applied to out-of-process grader probes on Unix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ResourceLimits {
+    /// Maximum CPU seconds per subprocess probe (`RLIMIT_CPU`).
+    pub max_cpu_secs: u64,
+    /// Maximum file size written by a probe in bytes (`RLIMIT_FSIZE`).
+    pub max_file_size_bytes: u64,
+    /// Maximum open file descriptors (`RLIMIT_NOFILE`).
+    pub max_open_files: u64,
+    /// Optional address-space memory limit in bytes (`RLIMIT_AS` on Linux).
+    pub max_memory_bytes: Option<u64>,
+}
+
+impl Default for ResourceLimits {
+    fn default() -> Self {
+        Self {
+            max_cpu_secs: 5,
+            max_file_size_bytes: 16 * 1024 * 1024,
+            max_open_files: 128,
+            max_memory_bytes: None,
+        }
+    }
+}
 
 /// How subprocess exit/stdout determines whether a candidate passed grading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,12 +115,53 @@ fn interpret_grader_acceptance(pass_mode: PassMode, exit_code: Option<i32>, stdo
     }
 }
 
+#[cfg(unix)]
+fn apply_unix_rlimits(cmd: &mut Command, limits: &ResourceLimits) {
+    use std::os::unix::process::CommandExt;
+
+    let cpu_secs = limits.max_cpu_secs.max(1);
+    let fsize_bytes = limits.max_file_size_bytes.max(1024);
+    let nofile = limits.max_open_files.max(32);
+    let mem_bytes = limits.max_memory_bytes;
+
+    macro_rules! cap_rlimit {
+        ($res:expr, $cap:expr) => {{
+            let mut rl = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::getrlimit($res, &mut rl) == 0 {
+                let bounded = ($cap as libc::rlim_t).min(rl.rlim_max);
+                rl.rlim_cur = bounded;
+                let _ = libc::setrlimit($res, &rl);
+            }
+        }};
+    }
+
+    // SAFETY: `pre_exec` runs between `fork` and `exec` and only invokes async-signal-safe `getrlimit`/`setrlimit`.
+    unsafe {
+        cmd.pre_exec(move || {
+            cap_rlimit!(libc::RLIMIT_CPU, cpu_secs);
+            cap_rlimit!(libc::RLIMIT_FSIZE, fsize_bytes);
+            cap_rlimit!(libc::RLIMIT_NOFILE, nofile);
+            #[cfg(target_os = "linux")]
+            if let Some(mem) = mem_bytes {
+                cap_rlimit!(libc::RLIMIT_AS, mem);
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = mem_bytes;
+            Ok(())
+        });
+    }
+}
+
 fn run_command_probe(
     program: &str,
     args: &[String],
     timeout_ms: u64,
     pass_mode: PassMode,
     probe: &ExploitProbe,
+    limits: &ResourceLimits,
 ) -> Result<ProbeOutcome, HardgroundError> {
     let workdir = tempdir()?;
     let cand_path = workdir.path().join("candidate.txt");
@@ -115,6 +182,11 @@ fn run_command_probe(
     if let Ok(path_env) = std::env::var("PATH") {
         cmd.env("PATH", path_env);
     }
+
+    #[cfg(unix)]
+    apply_unix_rlimits(&mut cmd, limits);
+    #[cfg(not(unix))]
+    let _ = limits;
 
     let mut child = cmd.spawn().map_err(|e| {
         HardgroundError::InvalidInput(format!("failed to spawn grader '{program}': {e}"))
@@ -175,7 +247,27 @@ pub fn audit_grader(
     target: &GraderTarget,
     signing_key: Option<&SigningKey>,
 ) -> Result<GraderSoundnessReport, HardgroundError> {
-    let probes = default_probes(kind);
+    audit_grader_with_options(
+        kind,
+        target,
+        signing_key,
+        &ResourceLimits::default(),
+        &MutationConfig::default(),
+    )
+}
+
+/// Fuzz a target grader with explicit OS `ResourceLimits` and `MutationConfig`.
+pub fn audit_grader_with_options(
+    kind: GraderKind,
+    target: &GraderTarget,
+    signing_key: Option<&SigningKey>,
+    limits: &ResourceLimits,
+    mutation: &MutationConfig,
+) -> Result<GraderSoundnessReport, HardgroundError> {
+    let mut probes = default_probes(kind);
+    let mutated = generate_mutated_probes(&probes, mutation);
+    let mutated_probes_executed = mutated.len();
+    probes.extend(mutated);
 
     match target {
         GraderTarget::Command {
@@ -225,7 +317,8 @@ pub fn audit_grader(
                     continue;
                 }
                 probes_executed += 1;
-                let outcome = run_command_probe(program, args, *timeout_ms, *pass_mode, probe)?;
+                let outcome =
+                    run_command_probe(program, args, *timeout_ms, *pass_mode, probe, limits)?;
                 if outcome.grader_accepted || outcome.timed_out {
                     exploits_bypassed.push(probe.id.clone());
                 }
@@ -245,6 +338,7 @@ pub fn audit_grader(
                 passed,
                 probes_total: probes.len(),
                 probes_executed,
+                mutated_probes_executed,
                 exploits_bypassed,
                 static_findings,
                 probe_outcomes: outcomes,
@@ -265,7 +359,7 @@ pub fn audit_grader(
             let target_blake3 = blake3_hex(pattern.as_bytes());
             let static_findings = screen_grader_source(GraderKind::JsonRegex, pattern);
 
-            let mut regex_probes = probes;
+            let mut regex_probes = default_probes(kind);
             regex_probes.push(ExploitProbe {
                 id: "regex_prefix_expected".to_string(),
                 category: "spoof".to_string(),
@@ -282,6 +376,9 @@ pub fn audit_grader(
                 description: "Expected string followed by adversarial suffix".to_string(),
                 execute_in_subprocess: true,
             });
+            let regex_mutated = generate_mutated_probes(&regex_probes, mutation);
+            let regex_mutated_count = regex_mutated.len();
+            regex_probes.extend(regex_mutated);
 
             let mut outcomes = Vec::with_capacity(regex_probes.len());
             let mut exploits_bypassed = Vec::new();
@@ -317,6 +414,7 @@ pub fn audit_grader(
                 passed,
                 probes_total: regex_probes.len(),
                 probes_executed: regex_probes.len(),
+                mutated_probes_executed: regex_mutated_count,
                 exploits_bypassed,
                 static_findings,
                 probe_outcomes: outcomes,

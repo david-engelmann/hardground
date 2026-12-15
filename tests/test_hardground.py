@@ -108,7 +108,7 @@ def _durer_manifest_sha256(manifest: dict[str, Any]) -> str:
 
 
 def test_version_and_digests() -> None:
-    assert hardground.version() == "0.1.0"
+    assert hardground.version() == "0.2.0"
     assert (
         hardground.sha256_hex(b"abc")
         == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -327,3 +327,60 @@ def test_cli_e2e_workflow(tmp_path: Path) -> None:
         check=True,
     )
     assert pq.read_table(export_dir / "train.parquet").num_rows == 8
+
+
+def test_v020_sidecar_kernel_azr_and_loaders(tmp_path: Path) -> None:
+    keys = hardground.keygen()
+    train_pool = [_make_task(i, domain="python", human=True) for i in range(12)]
+    test_pool = [_make_task(100 + i, domain="python", human=True) for i in range(4)]
+    bundle = hardground.build_bundle(
+        "v020-suite",
+        "py_eval",
+        train_pool,
+        test_pool,
+        config={"seed": 3, "dev_size": 2, "anchor_size": 2},
+    )
+
+    manifest_path = tmp_path / "sc" / "manifest.vtb.json"
+    manifest = hardground.save_bundle_sidecar(
+        bundle,
+        manifest_path,
+        signing_key_hex=keys["secret_key_hex"],
+    )
+    assert manifest["tasks"] == []
+    assert (tmp_path / "sc" / "tasks.jsonl").is_file()
+
+    hydrated = hardground.load_bundle_sidecar(manifest_path, public_key_hex=keys["public_key_hex"])
+    assert len(hydrated["tasks"]) == 16
+
+    # Framework loaders
+    trl_train = hardground.to_trl_records(hydrated, split="train")
+    verl_dev = hardground.to_verl_records(hydrated, split="dev")
+    inspect_anchor = hardground.to_inspect_samples(hydrated, split="anchor")
+    openrlhf_test = hardground.to_openrlhf_records(hydrated, split="test")
+    assert len(trl_train) == 8
+    assert len(verl_dev) == 2
+    assert len(inspect_anchor) == 2
+    assert len(openrlhf_test) == 4
+    assert verl_dev[0]["reward_model"]["style"] == "rule"
+    assert inspect_anchor[0]["input"]
+
+    # Kernel-verified AZR synthesis
+    azr_sql = hardground.synthesize_azr("sql", 6, seed=17, kernel_verify=True)
+    assert len(azr_sql) == 6
+
+    # Mutation-enabled audit_grader_command on a safe Python grader
+    safe_script = tmp_path / "safe.py"
+    safe_script.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
+    rep = hardground.audit_grader_command(
+        "python-pytest",
+        "python3",
+        [str(safe_script)],
+        script_path=safe_script,
+        timeout_ms=5000,
+        mutations_per_seed=1,
+        mutate_seed=5,
+        max_cpu_secs=4,
+    )
+    assert rep["passed"] is True
+    assert rep["mutated_probes_executed"] > 0

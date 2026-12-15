@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "hardground-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -438,10 +438,11 @@ dependencies = [
 
 [[package]]
 name = "hardground-fuzz"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ed25519-dalek",
  "hardground-core",
+ "libc",
  "regex",
  "serde",
  "serde_json",
@@ -451,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "hardground-py"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ed25519-dalek",
  "hardground-core",

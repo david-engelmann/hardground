@@ -1,20 +1,23 @@
 //! Deterministic split partitioning, VTB v1 assembly, and offline bundle verification.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::path::{Component, Path, PathBuf};
 
-use ed25519_dalek::VerifyingKey;
+use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
-use crate::crypto::verify_vtb_bundle_signature;
+use crate::crypto::{sign_vtb_bundle, verify_vtb_bundle_signature};
 use crate::digest::{blake3_hex, merkle_root_blake3, sha256_hex};
 use crate::error::HardgroundError;
 use crate::leakage::{ast_fingerprint, check_bundle_leakage, compute_minhash};
 use crate::schema::{
     BundleIntegrity, GraderSoundnessRef, LeakageReport, MIN_HUMAN_GOLDEN_FLOOR, ProvenanceSummary,
-    SPLIT_NAMES, SplitConfig, SplitName, TaskDigests, TaskInput, VTB_SCHEMA_VERSION, VtbBundle,
-    VtbTask, content_hashes, is_human_golden, task_merkle_leaf_bytes,
+    SPLIT_NAMES, SplitConfig, SplitName, TaskDigests, TaskInput, TasksSidecarRef,
+    VTB_SCHEMA_VERSION, VtbBundle, VtbTask, content_hashes, is_human_golden,
+    task_merkle_leaf_bytes,
 };
 
 /// Deterministic 64-bit SplitMix64 step.
@@ -93,6 +96,8 @@ struct BundleHashPayload<'a> {
     splits: &'a BTreeMap<String, Vec<String>>,
     task_suite: &'a str,
     tasks: &'a [VtbTask],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tasks_sidecar: &'a Option<TasksSidecarRef>,
     tasks_merkle_blake3: &'a str,
 }
 
@@ -109,6 +114,7 @@ pub fn canonical_bundle_hash_payload(bundle: &VtbBundle) -> Result<Vec<u8>, Hard
         splits: &bundle.splits,
         task_suite: &bundle.task_suite,
         tasks: &bundle.tasks,
+        tasks_sidecar: &bundle.tasks_sidecar,
         tasks_merkle_blake3: &bundle.integrity.tasks_merkle_blake3,
     };
     Ok(serde_json::to_vec(&payload)?)
@@ -339,6 +345,7 @@ pub fn build_vtb_bundle(
         grader_soundness_ref: None,
         splits,
         tasks,
+        tasks_sidecar: None,
         integrity: BundleIntegrity {
             manifest_sha256: String::new(),
             manifest_blake3: String::new(),
@@ -354,11 +361,7 @@ pub fn build_vtb_bundle(
     Ok(bundle)
 }
 
-/// Verify digests, Merkle root, human golden floor, leakage report, and optional Ed25519 signature.
-pub fn verify_vtb_bundle(
-    bundle: &VtbBundle,
-    expected_pub: Option<&VerifyingKey>,
-) -> Result<(), HardgroundError> {
+fn verify_bundle_tasks_and_invariants(bundle: &VtbBundle) -> Result<(), HardgroundError> {
     if bundle.schema_version != VTB_SCHEMA_VERSION {
         return Err(HardgroundError::InvalidInput(format!(
             "unsupported schema_version '{}', expected '{VTB_SCHEMA_VERSION}'",
@@ -453,6 +456,13 @@ pub fn verify_vtb_bundle(
         ));
     }
 
+    Ok(())
+}
+
+fn verify_manifest_hashes_and_sig(
+    bundle: &VtbBundle,
+    expected_pub: Option<&VerifyingKey>,
+) -> Result<(), HardgroundError> {
     let payload = canonical_bundle_hash_payload(bundle)?;
     if bundle.integrity.manifest_sha256 != sha256_hex(&payload) {
         return Err(HardgroundError::IntegrityMismatch(
@@ -464,12 +474,205 @@ pub fn verify_vtb_bundle(
             "manifest_blake3 mismatch".to_string(),
         ));
     }
-
     if expected_pub.is_some() || bundle.signature.is_some() {
         verify_vtb_bundle_signature(bundle, expected_pub)?;
     }
-
     Ok(())
+}
+
+/// Verify digests, Merkle root, human golden floor, leakage report, and optional Ed25519 signature.
+pub fn verify_vtb_bundle(
+    bundle: &VtbBundle,
+    expected_pub: Option<&VerifyingKey>,
+) -> Result<(), HardgroundError> {
+    if bundle.tasks_sidecar.is_some() {
+        return Err(HardgroundError::InvalidInput(
+            "sidecar bundle must be verified with verify_vtb_bundle_path".to_string(),
+        ));
+    }
+    verify_bundle_tasks_and_invariants(bundle)?;
+    verify_manifest_hashes_and_sig(bundle, expected_pub)?;
+    Ok(())
+}
+
+fn resolve_sidecar_path(
+    manifest_path: &Path,
+    relative_sidecar: &str,
+) -> Result<PathBuf, HardgroundError> {
+    let rel = Path::new(relative_sidecar);
+    if relative_sidecar.trim().is_empty()
+        || rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(HardgroundError::InvalidInput(format!(
+            "invalid relative sidecar path '{relative_sidecar}'"
+        )));
+    }
+    let parent = manifest_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    Ok(parent.join(rel))
+}
+
+/// Stream tasks into a sidecar JSONL file alongside `manifest_path` and write a compact signed manifest.
+pub fn write_vtb_bundle_sidecar(
+    bundle: &VtbBundle,
+    manifest_path: &Path,
+    sidecar_filename: &str,
+    signing_key: Option<&SigningKey>,
+) -> Result<VtbBundle, HardgroundError> {
+    if bundle.tasks.is_empty() {
+        return Err(HardgroundError::InvalidInput(
+            "cannot write sidecar for bundle with empty tasks".to_string(),
+        ));
+    }
+    if let Some(parent) = manifest_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let sidecar_path = resolve_sidecar_path(manifest_path, sidecar_filename)?;
+    if let Some(sc_parent) = sidecar_path.parent()
+        && !sc_parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(sc_parent)?;
+    }
+
+    let file = File::create(&sidecar_path)?;
+    let mut writer = BufWriter::new(file);
+    let mut sha_hasher = Sha256::new();
+    let mut b3_hasher = blake3::Hasher::new();
+
+    for task in &bundle.tasks {
+        let mut line = serde_json::to_vec(task)?;
+        line.push(b'\n');
+        sha_hasher.update(&line);
+        b3_hasher.update(&line);
+        writer.write_all(&line)?;
+    }
+    writer.flush()?;
+
+    let sidecar_ref = TasksSidecarRef {
+        path: sidecar_filename.to_string(),
+        format: "jsonl".to_string(),
+        task_count: bundle.tasks.len(),
+        sha256: hex::encode(sha_hasher.finalize()),
+        blake3: b3_hasher.finalize().to_hex().to_string(),
+    };
+
+    let mut manifest = bundle.clone();
+    manifest.tasks = Vec::new();
+    manifest.tasks_sidecar = Some(sidecar_ref);
+    manifest.signature = None;
+
+    let payload = canonical_bundle_hash_payload(&manifest)?;
+    manifest.integrity.manifest_sha256 = sha256_hex(&payload);
+    manifest.integrity.manifest_blake3 = blake3_hex(&payload);
+
+    if let Some(sk) = signing_key {
+        sign_vtb_bundle(&mut manifest, sk)?;
+    }
+    write_vtb_bundle(&manifest, manifest_path)?;
+    Ok(manifest)
+}
+
+fn stream_sidecar_tasks(
+    manifest_path: &Path,
+    sc: &TasksSidecarRef,
+) -> Result<Vec<VtbTask>, HardgroundError> {
+    if sc.format != "jsonl" {
+        return Err(HardgroundError::InvalidInput(format!(
+            "unsupported sidecar format '{}'",
+            sc.format
+        )));
+    }
+    let sidecar_path = resolve_sidecar_path(manifest_path, &sc.path)?;
+    if !sidecar_path.is_file() {
+        return Err(HardgroundError::NotFound(format!(
+            "sidecar tasks file not found: {}",
+            sidecar_path.display()
+        )));
+    }
+
+    let file = File::open(&sidecar_path)?;
+    let mut reader = BufReader::new(file);
+    let mut sha_hasher = Sha256::new();
+    let mut b3_hasher = blake3::Hasher::new();
+    let mut tasks = Vec::with_capacity(sc.task_count);
+    let mut buf = Vec::new();
+
+    loop {
+        buf.clear();
+        let n = reader.read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        sha_hasher.update(&buf);
+        b3_hasher.update(&buf);
+        let line = std::str::from_utf8(&buf)
+            .map_err(|e| HardgroundError::InvalidInput(format!("non-UTF-8 sidecar line: {e}")))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        tasks.push(serde_json::from_str::<VtbTask>(line)?);
+    }
+
+    let got_sha = hex::encode(sha_hasher.finalize());
+    let got_b3 = b3_hasher.finalize().to_hex().to_string();
+    if got_sha != sc.sha256 || got_b3 != sc.blake3 {
+        return Err(HardgroundError::IntegrityMismatch(
+            "sidecar file digest mismatch".to_string(),
+        ));
+    }
+    if tasks.len() != sc.task_count {
+        return Err(HardgroundError::IntegrityMismatch(format!(
+            "sidecar task count mismatch: expected {}, got {}",
+            sc.task_count,
+            tasks.len()
+        )));
+    }
+    Ok(tasks)
+}
+
+/// Load a `VtbBundle` from `manifest_path`, hydrating external `tasks_sidecar` tasks if present.
+pub fn load_vtb_bundle_resolved(manifest_path: &Path) -> Result<VtbBundle, HardgroundError> {
+    let mut bundle = load_vtb_bundle(manifest_path)?;
+    if let Some(ref sc) = bundle.tasks_sidecar {
+        bundle.tasks = stream_sidecar_tasks(manifest_path, sc)?;
+        bundle.tasks_sidecar = None;
+    }
+    Ok(bundle)
+}
+
+/// Load and verify a `VtbBundle` (inline or sidecar) from `manifest_path`, returning the hydrated bundle.
+pub fn verify_vtb_bundle_path(
+    manifest_path: &Path,
+    expected_pub: Option<&VerifyingKey>,
+) -> Result<VtbBundle, HardgroundError> {
+    let bundle = load_vtb_bundle(manifest_path)?;
+    if let Some(ref sc) = bundle.tasks_sidecar {
+        if !bundle.tasks.is_empty() {
+            return Err(HardgroundError::InvalidInput(
+                "manifest cannot contain both inline tasks and tasks_sidecar".to_string(),
+            ));
+        }
+        verify_manifest_hashes_and_sig(&bundle, expected_pub)?;
+        let tasks = stream_sidecar_tasks(manifest_path, sc)?;
+        let mut hydrated = bundle;
+        hydrated.tasks = tasks;
+        hydrated.tasks_sidecar = None;
+        verify_bundle_tasks_and_invariants(&hydrated)?;
+        Ok(hydrated)
+    } else {
+        verify_vtb_bundle(&bundle, expected_pub)?;
+        Ok(bundle)
+    }
 }
 
 /// Write a `VtbBundle` as formatted canonical JSON to `path`.
