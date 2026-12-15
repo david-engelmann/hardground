@@ -1,0 +1,60 @@
+//! Core VTB v1 verifiable task bundles, anti-leakage auditing, Ed25519 signing,
+//! AZR/STP frontier curriculum synthesis, and open exporters for `hardground`.
+//!
+//! # Example
+//!
+//! ```rust
+//! use hardground_core::{TaskDomain, ast_fingerprint, blake3_hex, ngram_jaccard, sha256_hex};
+//!
+//! assert_eq!(sha256_hex(b"abc").len(), 64);
+//! assert_eq!(blake3_hex(b"abc").len(), 64);
+//!
+//! let fp_a = ast_fingerprint(TaskDomain::Python, "def add(x, y): return x + y");
+//! let fp_b = ast_fingerprint(TaskDomain::Python, "def sum_pair(a, b): return a + b");
+//! assert_eq!(fp_a, fp_b);
+//! assert!(ngram_jaccard("hello world", "completely different", 5) < 0.5);
+//! ```
+
+pub mod crypto;
+pub mod curriculum;
+pub mod digest;
+pub mod error;
+pub mod export;
+pub mod leakage;
+pub mod schema;
+pub mod splits;
+
+pub use crypto::{
+    VTB_SIGN_DOMAIN, generate_signing_key, key_id_from_verifying_key, read_public_key_file,
+    read_secret_key_file, sign_domain_message, sign_vtb_bundle, signing_key_from_hex,
+    verify_domain_message, verify_vtb_bundle_signature, verifying_key_from_hex,
+    write_public_key_file, write_secret_key_file,
+};
+pub use curriculum::{
+    AzrConfig, RolloutRecord, StpConfig, StpIngestionResult, ingest_stp_failures,
+    synthesize_azr_triplets,
+};
+pub use digest::{blake3_hex, merkle_root_blake3, sha256_hex};
+pub use error::HardgroundError;
+pub use export::{
+    ExportFormat, ExportSummary,
+    durer::{DurerSplitManifest, build_durer_split_manifest, export_durer},
+    export_bundle,
+    jsonl::export_jsonl,
+    trl::export_trl,
+    verl::export_verl,
+};
+pub use leakage::{
+    ast_fingerprint, check_bundle_leakage, compute_minhash, minhash_jaccard, ngram_jaccard,
+    normalize_text,
+};
+pub use schema::{
+    BundleIntegrity, BundleSignature, CurriculumRegime, GraderSoundnessRef, GraderSpec,
+    LeakageKind, LeakageReport, LeakageViolation, MIN_HUMAN_GOLDEN_FLOOR, ProvenanceSummary,
+    SPLIT_NAMES, SplitConfig, SplitName, TaskDigests, TaskDomain, TaskInput, TaskOrigin,
+    TaskProvenance, VTB_SCHEMA_VERSION, VtbBundle, VtbTask,
+};
+pub use splits::{
+    PartitionedIndices, build_vtb_bundle, load_vtb_bundle, partition_indices, splitmix64,
+    verify_vtb_bundle, write_vtb_bundle,
+};

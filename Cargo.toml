@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hardground-core",
+    "crates/hardground-fuzz",
+    "crates/hardground-cli",
+]
+exclude = ["crates/hardground-py"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/david-engelmann/hardground"
+authors = ["David Engelmann"]

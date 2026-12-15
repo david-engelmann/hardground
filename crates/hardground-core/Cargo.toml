@@ -1,0 +1,27 @@
+[package]
+name = "hardground-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["rlvr", "eval", "dataset", "leakage", "ed25519"]
+categories = ["science", "cryptography", "data-structures"]
+description = "Core VTB v1 task bundles, anti-leakage auditing, Ed25519 signing, AZR/STP curriculum synthesis, and open exporters for hardground"
+
+[dependencies]
+arrow-array = "60.2"
+arrow-schema = "60.2"
+blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
+ed25519-dalek = "3.0"
+getrandom = "0.4"
+hex = "0.4"
+parquet = { version = "60.2", default-features = false, features = ["arrow"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.11"
+thiserror = "2.0"
+
+[dev-dependencies]
+tempfile = "3.27"

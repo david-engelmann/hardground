@@ -1,0 +1,71 @@
+[build-system]
+requires = ["maturin>=1.8,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "hardground"
+version = "0.1.0"
+description = "Standalone pre-loop verifiable task, leak-free split manifest, anti-hack grader fuzzing, and frontier curriculum factory for RLVR and agentic eval"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "David Engelmann" }]
+keywords = [
+    "rlvr",
+    "post-training",
+    "eval",
+    "leakage",
+    "fuzzing",
+    "ed25519",
+    "parquet",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/david-engelmann/hardground"
+Repository = "https://github.com/david-engelmann/hardground"
+Issues = "https://github.com/david-engelmann/hardground/issues"
+Changelog = "https://github.com/david-engelmann/hardground/blob/main/CHANGELOG.md"
+
+[project.scripts]
+hardground-py = "hardground.cli:main"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.7",
+    "maturin>=1.8,<2.0",
+    "pyarrow>=18.0",
+]
+
+[tool.maturin]
+manifest-path = "crates/hardground-py/Cargo.toml"
+module-name = "hardground._native"
+python-source = "python"
+features = ["pyo3/extension-module"]
+include = ["python/hardground/py.typed", "LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

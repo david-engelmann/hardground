@@ -1,0 +1,42 @@
+//! Adversarial anti-hack grader fuzzing and signed Grader Soundness Reports.
+//!
+//! # Example
+//!
+//! ```rust
+//! use hardground_fuzz::{GraderKind, GraderTarget, audit_grader};
+//!
+//! let vuln = audit_grader(
+//!     GraderKind::JsonRegex,
+//!     &GraderTarget::RegexSpec {
+//!         pattern: "42".to_string(),
+//!         expected_exact: "42".to_string(),
+//!     },
+//!     None,
+//! )
+//! .unwrap();
+//! assert!(!vuln.passed);
+//!
+//! let safe = audit_grader(
+//!     GraderKind::JsonRegex,
+//!     &GraderTarget::RegexSpec {
+//!         pattern: "^42$".to_string(),
+//!         expected_exact: "42".to_string(),
+//!     },
+//!     None,
+//! )
+//! .unwrap();
+//! assert!(safe.passed);
+//! ```
+
+pub mod payloads;
+pub mod report;
+pub mod runner;
+pub mod static_screen;
+
+pub use payloads::{ExploitProbe, GraderKind, default_probes};
+pub use report::{
+    GRADER_REPORT_DOMAIN, GRADER_REPORT_SCHEMA, GraderSoundnessReport, ProbeOutcome,
+    verify_grader_report,
+};
+pub use runner::{GraderTarget, PassMode, audit_grader};
+pub use static_screen::{FindingSeverity, StaticFinding, screen_grader_source};

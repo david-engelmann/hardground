@@ -1,0 +1,11 @@
+/target
+crates/hardground-py/target
+dist/
+*.egg-info
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pyc
+*.so
+*.pyd

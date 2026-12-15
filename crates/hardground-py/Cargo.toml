@@ -1,0 +1,21 @@
+[package]
+name = "hardground-py"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/david-engelmann/hardground"
+authors = ["David Engelmann"]
+publish = false
+description = "PyO3 native Python extension exposing hardground Rust core and grader fuzzer as hardground._native"
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+ed25519-dalek = "3.0"
+hardground-core = { version = "0.1.0", path = "../hardground-core" }
+hardground-fuzz = { version = "0.1.0", path = "../hardground-fuzz" }
+hex = "0.4"
+pyo3 = { version = "0.30", features = ["abi3-py311", "extension-module"] }
+serde_json = "1.0"

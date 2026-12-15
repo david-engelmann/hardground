@@ -1,0 +1,57 @@
+"""Standalone pre-loop verifiable task, anti-hack fuzzer, and frontier curriculum factory."""
+
+from __future__ import annotations
+
+from hardground import _native
+from hardground.bundle import (
+    build_bundle,
+    keygen,
+    leak_check_bundle,
+    load_bundle,
+    save_bundle,
+    verify_bundle,
+)
+from hardground.curriculum import ingest_stp, synthesize_azr
+from hardground.exporters import export_bundle
+from hardground.fuzz import audit_grader_command, audit_grader_regex, verify_grader_report
+
+HumanFloorError = _native.HumanFloorError
+IntegrityError = _native.IntegrityError
+LeakageError = _native.LeakageError
+
+
+def version() -> str:
+    """Return the compiled `hardground` extension version."""
+    return str(_native.version())
+
+
+def sha256_hex(data: bytes) -> str:
+    """Return lowercase hex SHA-256 digest of `data`."""
+    return str(_native.sha256_hex(data))
+
+
+def blake3_hex(data: bytes) -> str:
+    """Return lowercase hex BLAKE3 digest of `data`."""
+    return str(_native.blake3_hex(data))
+
+
+__all__ = [
+    "HumanFloorError",
+    "IntegrityError",
+    "LeakageError",
+    "audit_grader_command",
+    "audit_grader_regex",
+    "blake3_hex",
+    "build_bundle",
+    "export_bundle",
+    "ingest_stp",
+    "keygen",
+    "leak_check_bundle",
+    "load_bundle",
+    "save_bundle",
+    "sha256_hex",
+    "synthesize_azr",
+    "verify_bundle",
+    "verify_grader_report",
+    "version",
+]
