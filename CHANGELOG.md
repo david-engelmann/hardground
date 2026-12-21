@@ -7,6 +7,7 @@
 - Added single-use test-slice ledger management (`test_slices.json`, compatible with Durer's `claim_test_slice`) and sealed final-exam protection (`--sealed-exam`, `sealed_exam.json`, `SealedExamMetadata`) to `hardground export --format durer` while preserving bit-exact `manifest_sha256` parity.
 - Added exact one-sided binomial sign-test paired retention evaluator (`retention`: `sign_test_p_loss`, `alpha_from_z_loss`, `evaluate_retention_pairs`, `evaluate_retention_jsonl`, CLI `hardground retention`) with question deduplication, avoiding the normal approximation's 3-of-27 false veto.
 - Enabled `serde_json/float_roundtrip` in `hardground-core` so VTB v1 `manifest_sha256` verification round-trips floating-point fields bit-exactly (fixing a 1-ULP mismatch observed on values such as `0.47580645161290325`).
+- Added Python/PyO3 parity bindings for all `v0.4.0` APIs (`is_vacuous_sql_rows`, `detect_vacuous_sql`, `filter_vacuous_sql`, `check_sql_worlds`, `build_eval_cone`, `verify_eval_cone`, `pin_eval_cone`, `claim_test_slice`, `read_test_slice_ledger`, `sign_test_p_loss`, `alpha_from_z_loss`, `evaluate_retention`, `evaluate_retention_pairs`), added `drop_vacuous` / `sql_worlds` / `sealed_exam` / slice parameters to `build_bundle`, `audit_grader_command`, and `export_bundle`, and wired `AuditOptions.sql_worlds` to `HARDGROUND_SQL_WORLDS`.
 
 ## 0.3.0
 

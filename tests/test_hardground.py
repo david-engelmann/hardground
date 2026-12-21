@@ -509,3 +509,268 @@ def test_v030_decontam_gate_benign_fuzz_and_stp_bands(tmp_path: Path) -> None:
         "mid_band_04_06": 1,
         "easy_band_06_08": 1,
     }
+
+
+def test_v040_vacuity_worlds_cone_slices_and_retention(tmp_path: Path) -> None:
+    sql_ctx = (
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, tier TEXT, amount INTEGER);\n"
+        "INSERT INTO orders VALUES (1, 'pro', 240), (2, 'starter', 180), (3, 'pro', 120);"
+    )
+    prov = {
+        "origin": "human_golden",
+        "human_verified": True,
+        "source_uri": "dataset://py_v040",
+        "license": "Apache-2.0",
+    }
+
+    # 1. Vacuity row detection and filtering
+    assert hardground.is_vacuous_sql_rows([]) is True
+    assert hardground.is_vacuous_sql_rows([[None]]) is True
+    assert hardground.is_vacuous_sql_rows([[0]]) is True
+    assert hardground.is_vacuous_sql_rows([[1]]) is True
+    assert hardground.is_vacuous_sql_rows([[42]]) is False
+
+    topics = [
+        "invoice ledger rollup",
+        "warehouse stock valuation",
+        "regional freight surcharge",
+        "partner rebate settlement",
+        "monthly billing forecast",
+        "procurement spend ceiling",
+        "subscription renewal cohort",
+        "support escalation volume",
+        "hardware lease amortization",
+        "customs tariff reconciliation",
+        "vendor discount variance",
+        "fulfillment SLA compliance",
+    ]
+    train_pool: list[dict[str, Any]] = []
+    for i, topic in enumerate(topics):
+        amt = 20 + i * 5
+        conds = [f"amount >= {amt}"]
+        if i & 1:
+            conds.append("tier = 'pro'")
+        if i & 2:
+            conds.append(f"id != {i + 10}")
+        if i & 4:
+            sel = f"tier, SUM(amount) + {i}"
+        elif i & 8:
+            sel = f"MAX(amount) + {i}, MIN(amount)"
+        else:
+            sel = f"SUM(amount) + {i}"
+        q = f"SELECT {sel} FROM orders WHERE {' AND '.join(conds)}"
+        if i & 4:
+            q += " GROUP BY tier"
+        if i & 2:
+            q += " HAVING SUM(amount) > 0"
+        train_pool.append(
+            {
+                "id": f"py_sql_tr_{i:02d}",
+                "domain": "sql",
+                "prompt": (
+                    f"Analyze {topic} across order batch B{i:02d} "
+                    f"with cutoff {amt} and salt {i * 7919 + 31}."
+                ),
+                "input_context": {"sql_context": sql_ctx},
+                "reference": q,
+                "grader": {
+                    "kind": "sql",
+                    "spec": "sqlite",
+                    "timeout_ms": 1500,
+                    "sha256": f"{i:064x}",
+                },
+                "provenance": prov,
+            }
+        )
+    vac_rows = [
+        {
+            "id": "py_sql_vac_1",
+            "domain": "sql",
+            "prompt": "Constant dummy SQL question ignoring schema.",
+            "input_context": {"sql_context": sql_ctx},
+            "reference": "SELECT 1",
+            "grader": {"kind": "sql", "spec": "sqlite", "timeout_ms": 1500, "sha256": "a" * 64},
+            "provenance": prov,
+        },
+        {
+            "id": "py_sql_vac_empty",
+            "domain": "sql",
+            "prompt": "Empty SQL query matching zero rows.",
+            "input_context": {"sql_context": sql_ctx},
+            "reference": "SELECT id FROM orders WHERE amount > 99999",
+            "grader": {"kind": "sql", "spec": "sqlite", "timeout_ms": 1500, "sha256": "b" * 64},
+            "provenance": prov,
+        },
+    ]
+    test_specs = [
+        (
+            "alpha quarterly churn report",
+            "SELECT COUNT(DISTINCT tier) + 100, SUM(amount) FROM orders WHERE amount > 1",
+        ),
+        (
+            "beta distributor margin audit",
+            "SELECT tier, AVG(amount) + 101 FROM orders WHERE tier <> 'none' "
+            "GROUP BY tier ORDER BY tier DESC",
+        ),
+        (
+            "gamma payroll accrual check",
+            "SELECT id, amount + 102 FROM orders WHERE amount BETWEEN 100 AND 300 LIMIT 2",
+        ),
+        (
+            "delta telemetry cost breakdown",
+            "SELECT SUM(amount * 2) + 103 FROM orders WHERE id IN (1, 2)",
+        ),
+    ]
+    test_pool = [
+        {
+            "id": f"py_sql_te_{100 + k:03d}",
+            "domain": "sql",
+            "prompt": (
+                f"Heldout SQL query for {topic} (case H{100 + k:03d}, "
+                f"token {(100 + k) * 4099 + 17})."
+            ),
+            "input_context": {"sql_context": sql_ctx},
+            "reference": query,
+            "grader": {
+                "kind": "sql",
+                "spec": "sqlite",
+                "timeout_ms": 1500,
+                "sha256": f"{100 + k:064x}",
+            },
+            "provenance": prov,
+        }
+        for k, (topic, query) in enumerate(test_specs)
+    ]
+
+    det = hardground.detect_vacuous_sql(train_pool + vac_rows)
+    assert det["vacuous_count"] == 2
+    assert det["clean_count"] == 12
+    clean_tasks, filt_rep = hardground.filter_vacuous_sql(train_pool + vac_rows)
+    assert len(clean_tasks) == 12
+    assert filt_rep["vacuous_count"] == 2
+
+    bundle = hardground.build_bundle(
+        "py-v040-clean",
+        "text2sql",
+        train_pool + vac_rows,
+        test_pool,
+        config={"seed": 3, "dev_size": 2, "anchor_size": 2},
+        drop_vacuous=True,
+    )
+    assert len(bundle["tasks"]) == 16
+
+    # 2. Multi-world SQLite equivalence check catches missing WHERE
+    mw_schema = (
+        "CREATE TABLE sales (id INTEGER PRIMARY KEY, region TEXT, amount INTEGER);\n"
+        "INSERT INTO sales VALUES (1, 'east', 10), (2, 'east', 20);"
+    )
+    mw = hardground.check_sql_worlds(
+        [
+            {
+                "task_id": "equiv_ok",
+                "sql_context": mw_schema,
+                "reference_sql": "SELECT SUM(amount) FROM sales WHERE region = 'east'",
+                "candidate_sql": "SELECT SUM(s.amount) FROM sales s WHERE s.region = 'east'",
+            },
+            {
+                "task_id": "missing_where",
+                "sql_context": mw_schema,
+                "reference_sql": "SELECT SUM(amount) FROM sales WHERE region = 'east'",
+                "candidate_sql": "SELECT SUM(amount) FROM sales",
+            },
+        ],
+        worlds=8,
+    )
+    assert mw["passed"] is False
+    assert mw["cases_checked"] == 2
+    assert mw["cases_passed"] == 1
+
+    # 3. Frozen eval_cone build, verify, and pin mismatch rejection
+    cone = hardground.build_eval_cone(
+        bundle,
+        bundle["integrity"]["manifest_sha256"],
+        eval_config={"worlds": 8},
+    )
+    hardground.verify_eval_cone(cone)
+    cone_dir = tmp_path / "cone_pin"
+    assert hardground.pin_eval_cone(cone_dir, cone) == cone["eval_cone_blake3"]
+    cone_other = hardground.build_eval_cone(
+        bundle,
+        bundle["integrity"]["manifest_sha256"],
+        eval_config={"worlds": 4},
+    )
+    with pytest.raises(hardground.IntegrityError):
+        hardground.pin_eval_cone(cone_dir, cone_other)
+
+    # 4. Single-use test_slices.json ledger and sealed final exam
+    durer_dir = tmp_path / "durer_v040"
+    summary = hardground.export_bundle(
+        bundle,
+        "durer",
+        durer_dir,
+        worlds=8,
+        slice_owner="run_a",
+        slice_index=0,
+        slice_size=2,
+    )
+    assert len(summary["eval_cone_blake3"]) == 64
+    ledger = durer_dir / "test_slices.json"
+    hardground.claim_test_slice(ledger, "text2sql", 0, 2, "run_a")
+    hardground.claim_test_slice(ledger, "text2sql", 1, 2, "run_b")
+    assert len(hardground.read_test_slice_ledger(ledger)) == 2
+    with pytest.raises(ValueError):
+        hardground.claim_test_slice(ledger, "text2sql", 0, 3, "run_c")
+
+    sealed_dir = tmp_path / "durer_sealed"
+    hardground.export_bundle(
+        bundle,
+        "durer",
+        sealed_dir,
+        sealed_exam=True,
+        slice_owner="launch_v040",
+        sealed_note="one-shot final exam",
+    )
+    assert (sealed_dir / "sealed_exam.json").is_file()
+    with pytest.raises(ValueError):
+        hardground.claim_test_slice(sealed_dir / "test_slices.json", "text2sql", 0, 4, "other_run")
+
+    # 5. Exact one-sided sign-test retention (3-of-27 passes, 5-of-27 vetoes)
+    assert abs(hardground.sign_test_p_loss(0, 3) - 0.125) < 1e-12
+    assert abs(hardground.sign_test_p_loss(0, 5) - 0.03125) < 1e-12
+    assert abs(hardground.alpha_from_z_loss(1.645) - 0.04998490553912138) < 1e-10
+
+    def _write_ret(losses: int) -> tuple[Path, Path]:
+        base_rows = []
+        cand_rows = []
+        for i in range(27):
+            b_ok = i < 15
+            c_ok = False if i < losses else b_ok
+            base_rows.append({"id": f"p{i}", "question": f"Q{i}", "correct": b_ok})
+            cand_rows.append({"id": f"p{i}", "question": f"Q{i}", "correct": c_ok})
+        for dup in range(2):
+            base_rows.append({"id": f"dup{dup}", "question": "Q0", "correct": True})
+            cand_rows.append({"id": f"dup{dup}", "question": "Q0", "correct": False})
+        bp = tmp_path / f"ret_b_{losses}.jsonl"
+        cp = tmp_path / f"ret_c_{losses}.jsonl"
+        bp.write_text("\n".join(json.dumps(r) for r in base_rows) + "\n", encoding="utf-8")
+        cp.write_text("\n".join(json.dumps(r) for r in cand_rows) + "\n", encoding="utf-8")
+        return bp, cp
+
+    b3, c3 = _write_ret(3)
+    r3 = hardground.evaluate_retention(b3, c3, max_drop=0.05, z_loss=1.645)
+    assert r3["n_unique"] == 27
+    assert r3["deduped_base_dropped"] == 2
+    assert r3["losses"] == 3
+    assert r3["pass"] is True
+
+    b5, c5 = _write_ret(5)
+    r5 = hardground.evaluate_retention(b5, c5, max_drop=0.05, alpha=0.05)
+    assert r5["pass"] is False
+
+    rp = hardground.evaluate_retention_pairs(
+        {f"q{i}": i < 15 for i in range(27)},
+        {f"q{i}": False if i < 5 else i < 15 for i in range(27)},
+        max_drop=0.05,
+        alpha=0.05,
+    )
+    assert rp["pass"] is False

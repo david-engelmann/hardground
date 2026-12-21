@@ -865,6 +865,126 @@ sys.exit(0 if rows == [(50,)] else 1)\n",
         Some(false)
     );
 
+    // 3b. Signed v0.4.0 SQL grader report with BOTH vacuity_summary and multi_world_summary
+    //     populated passes `hardground gate --require-grader-sig` (proves gate.rs hash parity).
+    let sk = dir.path().join("v040_sk.hex");
+    let pk = dir.path().join("v040_pk.hex");
+    let out = Command::new(cli_bin())
+        .args(["keygen", "--out-secret"])
+        .arg(&sk)
+        .arg("--out-public")
+        .arg(&pk)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "keygen failed: {:?}", out);
+
+    let signed_bundle = dir.path().join("sql_signed.vtb.json");
+    let out = Command::new(cli_bin())
+        .args(["build", "--train"])
+        .arg(&tr_path)
+        .arg("--test")
+        .arg(&te_path)
+        .args([
+            "--bundle-id",
+            "sql-signed-v040",
+            "--task-suite",
+            "text2sql",
+            "--seed",
+            "3",
+            "--dev-size",
+            "2",
+            "--anchor-size",
+            "2",
+            "--drop-vacuous",
+            "--signing-key",
+        ])
+        .arg(&sk)
+        .arg("--out")
+        .arg(&signed_bundle)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "signed build failed: {:?}", out);
+
+    let mw_ok_tasks = dir.path().join("mw_ok_tasks.jsonl");
+    let mw_ok_rows = vec![
+        json!({
+            "id": "mw_vac_ok",
+            "domain": "sql",
+            "prompt": "Vacuous constant row filtered before world check.",
+            "input_context": { "sql_context": sql_ctx },
+            "reference": "SELECT 0",
+            "grader": { "kind": "sql", "spec": "sqlite", "timeout_ms": 1000, "sha256": "e".repeat(64) },
+            "provenance": prov,
+        }),
+        json!({
+            "id": "mw_equiv_ok",
+            "domain": "sql",
+            "prompt": "Sum east sales.",
+            "input_context": {
+                "sql_context": "CREATE TABLE s (id INTEGER PRIMARY KEY, region TEXT, amount INTEGER);\nINSERT INTO s VALUES (1, 'east', 10), (2, 'east', 20);",
+                "reference_sql": "SELECT SUM(amount) FROM s WHERE region = 'east'",
+                "candidate_sql": "SELECT SUM(t.amount) FROM s t WHERE t.region = 'east'"
+            },
+            "reference": "SELECT SUM(amount) FROM s WHERE region = 'east'",
+            "grader": { "kind": "sql", "spec": "sqlite", "timeout_ms": 1000, "sha256": "f".repeat(64) },
+            "provenance": prov,
+        }),
+    ];
+    write_jsonl(&mw_ok_tasks, &mw_ok_rows);
+    let mw_ok_report = dir.path().join("mw_ok_report.json");
+    let out = Command::new(cli_bin())
+        .args(["audit-grader", "--kind", "sql", "--cmd", "python3", "--arg"])
+        .arg(&sql_grader)
+        .arg("--script")
+        .arg(&sql_grader)
+        .args(["--drop-vacuous", "--worlds", "8", "--tasks"])
+        .arg(&mw_ok_tasks)
+        .arg("--timeout-ms")
+        .arg("5000")
+        .arg("--signing-key")
+        .arg(&sk)
+        .arg("--out")
+        .arg(&mw_ok_report)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "passing signed sql audit-grader failed: {:?}",
+        out
+    );
+    let mw_ok_val: Value = serde_json::from_slice(&fs::read(&mw_ok_report).unwrap()).unwrap();
+    assert_eq!(
+        mw_ok_val["vacuity_summary"]["vacuous_count"].as_u64(),
+        Some(1)
+    );
+    assert_eq!(
+        mw_ok_val["multi_world_summary"]["passed"].as_bool(),
+        Some(true)
+    );
+
+    let gate_v040 = dir.path().join("gate_v040.json");
+    let out = Command::new(cli_bin())
+        .args(["gate", "--bundle"])
+        .arg(&signed_bundle)
+        .arg("--grader-report")
+        .arg(&mw_ok_report)
+        .arg("--require-grader-sig")
+        .arg("--public-key")
+        .arg(&pk)
+        .arg("--signing-key")
+        .arg(&sk)
+        .arg("--out")
+        .arg(&gate_v040)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "gate failed on signed v0.4.0 grader report: {:?}",
+        out
+    );
+    let gate_val: Value = serde_json::from_slice(&fs::read(&gate_v040).unwrap()).unwrap();
+    assert_eq!(gate_val["passed"].as_bool(), Some(true));
+
     // 4. hardground retention: 3-of-27 passes (p=0.125 > 0.05), 5-of-27 vetoes (p=0.03125 <= 0.05).
     let make_ret = |losses: usize| -> (Vec<Value>, Vec<Value>) {
         let mut b = Vec::new();

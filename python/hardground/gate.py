@@ -79,3 +79,78 @@ def evaluate_pre_loop_gate(
 def verify_gate_report(report: dict[str, Any], *, public_key_hex: str | None = None) -> None:
     """Verify digests and optional Ed25519 signature of a PreLoopGateReport."""
     _native.verify_gate_report_json(json.dumps(report), public_key_hex)
+
+
+def build_eval_cone(
+    bundle: dict[str, Any],
+    manifest_sha256: str,
+    *,
+    eval_config: dict[str, Any] | None = None,
+    extra_grader_sources: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Build a frozen `hardground.eval_cone.v1` document and compute `eval_cone_blake3`."""
+    raw = _native.build_eval_cone_json(
+        json.dumps(bundle),
+        manifest_sha256,
+        json.dumps(eval_config) if eval_config is not None else None,
+        json.dumps(extra_grader_sources) if extra_grader_sources is not None else None,
+    )
+    return dict(json.loads(raw))
+
+
+def verify_eval_cone(cone: dict[str, Any]) -> None:
+    """Verify schema and `eval_cone_blake3` digest of an `EvalCone` document."""
+    _native.verify_eval_cone_json(json.dumps(cone))
+
+
+def pin_eval_cone(out_dir: str | Path, cone: dict[str, Any]) -> str:
+    """Write `out_dir/eval_cone.json` or fail closed if an existing cone digest differs."""
+    return str(_native.pin_eval_cone_json(str(out_dir), json.dumps(cone)))
+
+
+def sign_test_p_loss(wins: int, losses: int) -> float:
+    """Exact one-sided binomial sign-test p-value for candidate losses vs wins."""
+    return float(_native.sign_test_p_loss(wins, losses))
+
+
+def alpha_from_z_loss(z_loss: float) -> float:
+    """Convert a one-sided z-score threshold into its normal tail probability `alpha`."""
+    return float(_native.alpha_from_z_loss(z_loss))
+
+
+def evaluate_retention(
+    base_eval_jsonl: str | Path,
+    cand_eval_jsonl: str | Path,
+    *,
+    max_drop: float = 0.05,
+    alpha: float | None = None,
+    z_loss: float | None = None,
+) -> dict[str, Any]:
+    """Evaluate paired retention JSONL files with question dedup and exact sign test."""
+    raw = _native.evaluate_retention_jsonl_json(
+        str(base_eval_jsonl),
+        str(cand_eval_jsonl),
+        max_drop,
+        alpha,
+        z_loss,
+    )
+    return dict(json.loads(raw))
+
+
+def evaluate_retention_pairs(
+    base_outcomes: dict[str, bool],
+    cand_outcomes: dict[str, bool],
+    *,
+    max_drop: float = 0.05,
+    alpha: float | None = None,
+    z_loss: float | None = None,
+) -> dict[str, Any]:
+    """Evaluate paired retention outcome mappings using the exact one-sided sign test."""
+    raw = _native.evaluate_retention_pairs_json(
+        json.dumps(base_outcomes),
+        json.dumps(cand_outcomes),
+        max_drop,
+        alpha,
+        z_loss,
+    )
+    return dict(json.loads(raw))

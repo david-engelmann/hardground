@@ -1,25 +1,33 @@
 //! Thin PyO3 native extension exposing `hardground-core` and `hardground-fuzz` as `hardground._native`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hardground_core::curriculum::stp::{
     RolloutRecord, StpConfig, ingest_stp_failures, parse_runner_rollouts_jsonl,
 };
 use hardground_core::{
-    AzrConfig, BenchmarkItem, DecontamConfig, DecontaminationReport, ExportFormat, GatePolicy,
-    GraderSoundnessRef, HardgroundError, PreLoopGateReport, SplitConfig, TaskDomain, TaskInput,
-    VtbBundle, attach_grader_soundness_ref, blake3_hex, build_vtb_bundle, check_bundle_leakage,
-    decontaminate_bundle, evaluate_pre_loop_gate, export_bundle, generate_signing_key,
-    key_id_from_verifying_key, parse_benchmark_jsonl, sha256_hex, sign_vtb_bundle,
-    signing_key_from_hex, synthesize_azr_triplets, verify_decontam_report, verify_gate_report,
-    verify_vtb_bundle, verify_vtb_bundle_path, verifying_key_from_hex, write_vtb_bundle_sidecar,
+    AzrConfig, BenchmarkItem, DEFAULT_ALPHA, DEFAULT_MAX_DROP, DecontamConfig,
+    DecontaminationReport, DurerExportOptions, EvalCone, ExportFormat, GatePolicy,
+    GraderSoundnessRef, HardgroundError, PreLoopGateReport, RetentionConfig, SplitConfig,
+    TaskDomain, TaskInput, VtbBundle, alpha_from_z_loss, attach_grader_soundness_ref, blake3_hex,
+    build_eval_cone, build_vtb_bundle, check_bundle_leakage, claim_test_slice,
+    decontaminate_bundle, evaluate_pre_loop_gate, evaluate_retention_jsonl,
+    evaluate_retention_pairs, export_bundle, export_durer_with_options, generate_signing_key,
+    key_id_from_verifying_key, parse_benchmark_jsonl, pin_eval_cone, read_test_slice_ledger,
+    sha256_hex, sign_test_p_loss, sign_vtb_bundle, signing_key_from_hex, synthesize_azr_triplets,
+    verify_decontam_report, verify_eval_cone, verify_gate_report, verify_vtb_bundle,
+    verify_vtb_bundle_path, verifying_key_from_hex, write_vtb_bundle_sidecar,
 };
 use hardground_fuzz::{
-    AuditOptions, GraderKind, GraderSoundnessReport, GraderTarget, MutationConfig, PassMode,
-    ResourceLimits, audit_grader_full, verify_grader_report,
+    AuditOptions, DEFAULT_SQL_WORLDS, GraderKind, GraderSoundnessReport, GraderTarget,
+    MutationConfig, PassMode, ResourceLimits, SqlWorldCase, audit_grader_full,
+    check_sql_worlds_sqlite, detect_vacuous_sql_tasks, filter_vacuous_sql_tasks,
+    is_sqlite_python_available, is_vacuous_sql_rows, verify_grader_report,
 };
 use pyo3::exceptions::{PyFileNotFoundError, PyValueError};
 use pyo3::prelude::*;
+use serde_json::Value;
 
 pyo3::create_exception!(_native, LeakageError, PyValueError);
 pyo3::create_exception!(_native, HumanFloorError, PyValueError);
@@ -89,7 +97,8 @@ fn py_keygen_json() -> PyResult<String> {
     train_pool_json,
     test_pool_json,
     config_json = None,
-    signing_key_hex = None
+    signing_key_hex = None,
+    drop_vacuous = false
 ))]
 fn py_build_bundle_json(
     bundle_id: &str,
@@ -98,11 +107,21 @@ fn py_build_bundle_json(
     test_pool_json: &str,
     config_json: Option<&str>,
     signing_key_hex: Option<&str>,
+    drop_vacuous: bool,
 ) -> PyResult<String> {
-    let train_pool: Vec<TaskInput> =
+    let mut train_pool: Vec<TaskInput> =
         serde_json::from_str(train_pool_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let test_pool: Vec<TaskInput> =
+    let mut test_pool: Vec<TaskInput> =
         serde_json::from_str(test_pool_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    if drop_vacuous {
+        let use_sqlite = is_sqlite_python_available();
+        train_pool = filter_vacuous_sql_tasks(&train_pool, use_sqlite)
+            .map_err(map_err)?
+            .0;
+        test_pool = filter_vacuous_sql_tasks(&test_pool, use_sqlite)
+            .map_err(map_err)?
+            .0;
+    }
     let cfg: SplitConfig = match config_json {
         Some(raw) => serde_json::from_str(raw).map_err(|e| PyValueError::new_err(e.to_string()))?,
         None => SplitConfig::default(),
@@ -195,7 +214,8 @@ fn py_leak_check_bundle_json(bundle_json: &str, max_jaccard: Option<f64>) -> PyR
     mutate_seed = 0,
     max_cpu_secs = 5,
     extra_probes = vec![],
-    benign_payloads = vec![]
+    benign_payloads = vec![],
+    sql_worlds = None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn py_audit_grader_command_json(
@@ -211,6 +231,7 @@ fn py_audit_grader_command_json(
     max_cpu_secs: u64,
     extra_probes: Vec<String>,
     benign_payloads: Vec<String>,
+    sql_worlds: Option<usize>,
 ) -> PyResult<String> {
     let parsed_kind = GraderKind::parse(kind).map_err(map_err)?;
     let parsed_pass_mode = match pass_mode.trim().to_ascii_lowercase().as_str() {
@@ -244,6 +265,7 @@ fn py_audit_grader_command_json(
         },
         extra_probes,
         benign_payloads,
+        sql_worlds,
     };
     let report = audit_grader_full(parsed_kind, &target, sk.as_ref(), &options).map_err(map_err)?;
     serde_json::to_string(&report).map_err(|e| PyValueError::new_err(e.to_string()))
@@ -506,14 +528,239 @@ fn py_verify_gate_report_json(report_json: &str, public_key_hex: Option<&str>) -
     verify_gate_report(&report, vk.as_ref()).map_err(map_err)
 }
 
+fn resolve_retention_config(
+    max_drop: f64,
+    alpha: Option<f64>,
+    z_loss: Option<f64>,
+) -> PyResult<RetentionConfig> {
+    if alpha.is_some() && z_loss.is_some() {
+        return Err(PyValueError::new_err(
+            "specify at most one of alpha or z_loss",
+        ));
+    }
+    let effective_alpha = match (alpha, z_loss) {
+        (Some(a), None) => a,
+        (None, Some(z)) => alpha_from_z_loss(z).map_err(map_err)?,
+        (None, None) => DEFAULT_ALPHA,
+        (Some(_), Some(_)) => unreachable!(),
+    };
+    Ok(RetentionConfig {
+        max_drop,
+        alpha: effective_alpha,
+        z_loss,
+    })
+}
+
 #[pyfunction]
-#[pyo3(name = "export_bundle")]
-fn py_export_bundle(bundle_json: &str, format: &str, out_dir: &str) -> PyResult<String> {
+#[pyo3(name = "detect_vacuous_sql_json", signature = (tasks_json, use_sqlite = true))]
+fn py_detect_vacuous_sql_json(tasks_json: &str, use_sqlite: bool) -> PyResult<String> {
+    let tasks: Vec<TaskInput> =
+        serde_json::from_str(tasks_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let report = detect_vacuous_sql_tasks(&tasks, use_sqlite).map_err(map_err)?;
+    serde_json::to_string(&report).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "filter_vacuous_sql_json", signature = (tasks_json, use_sqlite = true))]
+fn py_filter_vacuous_sql_json(tasks_json: &str, use_sqlite: bool) -> PyResult<String> {
+    let tasks: Vec<TaskInput> =
+        serde_json::from_str(tasks_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let (clean, report) = filter_vacuous_sql_tasks(&tasks, use_sqlite).map_err(map_err)?;
+    let payload = serde_json::json!({
+        "tasks": clean,
+        "report": report,
+    });
+    serde_json::to_string(&payload).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "is_vacuous_sql_rows_json")]
+fn py_is_vacuous_sql_rows_json(rows_json: &str) -> PyResult<bool> {
+    let rows: Vec<Vec<Value>> =
+        serde_json::from_str(rows_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(is_vacuous_sql_rows(&rows))
+}
+
+#[pyfunction]
+#[pyo3(name = "check_sql_worlds_json", signature = (cases_json, worlds = DEFAULT_SQL_WORLDS))]
+fn py_check_sql_worlds_json(cases_json: &str, worlds: usize) -> PyResult<String> {
+    let cases: Vec<SqlWorldCase> =
+        serde_json::from_str(cases_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let report = check_sql_worlds_sqlite(&cases, worlds).map_err(map_err)?;
+    serde_json::to_string(&report).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "build_eval_cone_json", signature = (
+    bundle_json,
+    manifest_sha256,
+    eval_config_json = None,
+    extra_grader_sources_json = None
+))]
+fn py_build_eval_cone_json(
+    bundle_json: &str,
+    manifest_sha256: &str,
+    eval_config_json: Option<&str>,
+    extra_grader_sources_json: Option<&str>,
+) -> PyResult<String> {
+    let bundle: VtbBundle =
+        serde_json::from_str(bundle_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let eval_config: BTreeMap<String, Value> = match eval_config_json {
+        Some(raw) => serde_json::from_str(raw).map_err(|e| PyValueError::new_err(e.to_string()))?,
+        None => BTreeMap::new(),
+    };
+    let extra_sources: BTreeMap<String, String> = match extra_grader_sources_json {
+        Some(raw) => serde_json::from_str(raw).map_err(|e| PyValueError::new_err(e.to_string()))?,
+        None => BTreeMap::new(),
+    };
+    let cone =
+        build_eval_cone(&bundle, manifest_sha256, eval_config, extra_sources).map_err(map_err)?;
+    serde_json::to_string(&cone).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "verify_eval_cone_json")]
+fn py_verify_eval_cone_json(cone_json: &str) -> PyResult<()> {
+    let cone: EvalCone =
+        serde_json::from_str(cone_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    verify_eval_cone(&cone).map_err(map_err)
+}
+
+#[pyfunction]
+#[pyo3(name = "pin_eval_cone_json")]
+fn py_pin_eval_cone_json(out_dir: &str, cone_json: &str) -> PyResult<String> {
+    let cone: EvalCone =
+        serde_json::from_str(cone_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    pin_eval_cone(Path::new(out_dir), &cone).map_err(map_err)
+}
+
+#[pyfunction]
+#[pyo3(name = "claim_test_slice_json")]
+fn py_claim_test_slice_json(
+    ledger_path: &str,
+    task: &str,
+    slice_index: usize,
+    slice_size: usize,
+    owner: &str,
+) -> PyResult<String> {
+    let claim = claim_test_slice(Path::new(ledger_path), task, slice_index, slice_size, owner)
+        .map_err(map_err)?;
+    serde_json::to_string(&claim).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "read_test_slice_ledger_json")]
+fn py_read_test_slice_ledger_json(ledger_path: &str) -> PyResult<String> {
+    let claims = read_test_slice_ledger(Path::new(ledger_path)).map_err(map_err)?;
+    serde_json::to_string(&claims).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "sign_test_p_loss")]
+fn py_sign_test_p_loss(wins: usize, losses: usize) -> f64 {
+    sign_test_p_loss(wins, losses)
+}
+
+#[pyfunction]
+#[pyo3(name = "alpha_from_z_loss")]
+fn py_alpha_from_z_loss(z_loss: f64) -> PyResult<f64> {
+    alpha_from_z_loss(z_loss).map_err(map_err)
+}
+
+#[pyfunction]
+#[pyo3(name = "evaluate_retention_jsonl_json", signature = (
+    base_path,
+    cand_path,
+    max_drop = DEFAULT_MAX_DROP,
+    alpha = None,
+    z_loss = None
+))]
+fn py_evaluate_retention_jsonl_json(
+    base_path: &str,
+    cand_path: &str,
+    max_drop: f64,
+    alpha: Option<f64>,
+    z_loss: Option<f64>,
+) -> PyResult<String> {
+    let cfg = resolve_retention_config(max_drop, alpha, z_loss)?;
+    let report = evaluate_retention_jsonl(Path::new(base_path), Path::new(cand_path), &cfg)
+        .map_err(map_err)?;
+    serde_json::to_string(&report).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "evaluate_retention_pairs_json", signature = (
+    base_json,
+    cand_json,
+    max_drop = DEFAULT_MAX_DROP,
+    alpha = None,
+    z_loss = None
+))]
+fn py_evaluate_retention_pairs_json(
+    base_json: &str,
+    cand_json: &str,
+    max_drop: f64,
+    alpha: Option<f64>,
+    z_loss: Option<f64>,
+) -> PyResult<String> {
+    let base: BTreeMap<String, bool> =
+        serde_json::from_str(base_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let cand: BTreeMap<String, bool> =
+        serde_json::from_str(cand_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let cfg = resolve_retention_config(max_drop, alpha, z_loss)?;
+    let raw_base = base.len();
+    let raw_cand = cand.len();
+    let report =
+        evaluate_retention_pairs(&base, &cand, raw_base, raw_cand, &cfg).map_err(map_err)?;
+    serde_json::to_string(&report).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "export_bundle", signature = (
+    bundle_json,
+    format,
+    out_dir,
+    worlds = DEFAULT_SQL_WORLDS,
+    sealed_exam = false,
+    slice_owner = None,
+    slice_index = None,
+    slice_size = None,
+    sealed_note = None
+))]
+#[allow(clippy::too_many_arguments)]
+fn py_export_bundle(
+    bundle_json: &str,
+    format: &str,
+    out_dir: &str,
+    worlds: usize,
+    sealed_exam: bool,
+    slice_owner: Option<&str>,
+    slice_index: Option<usize>,
+    slice_size: Option<usize>,
+    sealed_note: Option<&str>,
+) -> PyResult<String> {
     let bundle: VtbBundle =
         serde_json::from_str(bundle_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
     verify_vtb_bundle(&bundle, None).map_err(map_err)?;
     let fmt = ExportFormat::parse(format).map_err(map_err)?;
-    let summary = export_bundle(&bundle, fmt, Path::new(out_dir)).map_err(map_err)?;
+    let summary = if fmt == ExportFormat::Durer {
+        let opts = DurerExportOptions {
+            worlds,
+            sealed_exam,
+            slice_owner: slice_owner.map(ToOwned::to_owned),
+            slice_index,
+            slice_size,
+            sealed_note: sealed_note.map(ToOwned::to_owned),
+        };
+        export_durer_with_options(&bundle, Path::new(out_dir), &opts).map_err(map_err)?
+    } else {
+        if sealed_exam || slice_owner.is_some() || slice_index.is_some() || slice_size.is_some() {
+            return Err(PyValueError::new_err(
+                "sealed_exam and slice_* options are only supported for format='durer'",
+            ));
+        }
+        export_bundle(&bundle, fmt, Path::new(out_dir)).map_err(map_err)?
+    };
     serde_json::to_string(&summary).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
@@ -534,6 +781,19 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_audit_grader_command_json, m)?)?;
     m.add_function(wrap_pyfunction!(py_audit_grader_regex_json, m)?)?;
     m.add_function(wrap_pyfunction!(py_verify_grader_report_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_detect_vacuous_sql_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_filter_vacuous_sql_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_is_vacuous_sql_rows_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_check_sql_worlds_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_build_eval_cone_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_verify_eval_cone_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_pin_eval_cone_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_claim_test_slice_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_read_test_slice_ledger_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_sign_test_p_loss, m)?)?;
+    m.add_function(wrap_pyfunction!(py_alpha_from_z_loss, m)?)?;
+    m.add_function(wrap_pyfunction!(py_evaluate_retention_jsonl_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_evaluate_retention_pairs_json, m)?)?;
     m.add_function(wrap_pyfunction!(py_synth_azr_json, m)?)?;
     m.add_function(wrap_pyfunction!(py_ingest_stp_json, m)?)?;
     m.add_function(wrap_pyfunction!(py_parse_runner_rollouts_jsonl, m)?)?;

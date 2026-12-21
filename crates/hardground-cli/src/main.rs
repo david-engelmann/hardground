@@ -492,6 +492,7 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                 },
                 extra_probes,
                 benign_payloads,
+                sql_worlds: Some(worlds),
             };
             let mut report = audit_grader_full(parsed_kind, &target, None, &options)?;
             if let Some(tasks_path) = tasks {

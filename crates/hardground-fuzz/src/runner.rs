@@ -162,6 +162,7 @@ fn run_command_probe(
     pass_mode: PassMode,
     probe: &ExploitProbe,
     limits: &ResourceLimits,
+    sql_worlds: Option<usize>,
 ) -> Result<ProbeOutcome, HardgroundError> {
     let workdir = tempdir()?;
     let cand_path = workdir.path().join("candidate.txt");
@@ -182,7 +183,9 @@ fn run_command_probe(
     if probe.kind == GraderKind::Sql {
         cmd.env(
             "HARDGROUND_SQL_WORLDS",
-            crate::sql_worlds::DEFAULT_SQL_WORLDS.to_string(),
+            sql_worlds
+                .unwrap_or(crate::sql_worlds::DEFAULT_SQL_WORLDS)
+                .to_string(),
         );
     }
 
@@ -260,6 +263,9 @@ pub struct AuditOptions {
     pub extra_probes: Vec<String>,
     /// Known-good candidate payloads that the grader MUST accept (completeness check).
     pub benign_payloads: Vec<String>,
+    /// Optional number of randomized SQLite worlds exposed via `HARDGROUND_SQL_WORLDS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sql_worlds: Option<usize>,
 }
 
 /// Fuzz a target grader against anti-hack exploit probes and emit a `GraderSoundnessReport`.
@@ -284,6 +290,7 @@ pub fn audit_grader_with_options(
         mutation: mutation.clone(),
         extra_probes: Vec::new(),
         benign_payloads: Vec::new(),
+        sql_worlds: None,
     };
     audit_grader_full(kind, target, signing_key, &opts)
 }
@@ -365,6 +372,7 @@ pub fn audit_grader_full(
                     *pass_mode,
                     probe,
                     &options.limits,
+                    options.sql_worlds,
                 )?;
                 if outcome.grader_accepted || outcome.timed_out {
                     exploits_bypassed.push(probe.id.clone());
@@ -392,6 +400,7 @@ pub fn audit_grader_full(
                     *pass_mode,
                     &probe,
                     &options.limits,
+                    options.sql_worlds,
                 )?;
                 if !outcome.grader_accepted || outcome.timed_out {
                     benign_rejected.push(probe.id.clone());

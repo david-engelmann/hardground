@@ -23,6 +23,7 @@ def build_bundle(
     *,
     config: dict[str, Any] | None = None,
     signing_key_hex: str | None = None,
+    drop_vacuous: bool = False,
 ) -> dict[str, Any]:
     """Build and optionally Ed25519-sign a deterministic, leak-free VTB v1 bundle."""
     cfg_json = json.dumps(config) if config is not None else None
@@ -33,6 +34,7 @@ def build_bundle(
         json.dumps(list(test_pool)),
         cfg_json,
         signing_key_hex,
+        drop_vacuous,
     )
     return dict(json.loads(raw))
 

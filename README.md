@@ -1,6 +1,9 @@
 # hardground
 
 [![CI](https://github.com/david-engelmann/hardground/actions/workflows/ci.yml/badge.svg)](https://github.com/david-engelmann/hardground/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/hardground.svg)](https://pypi.org/project/hardground/)
+[![crates.io](https://img.shields.io/crates/v/hardground-core.svg)](https://crates.io/crates/hardground-core)
+[![docs.rs](https://img.shields.io/docsrs/hardground-core.svg)](https://docs.rs/hardground-core)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
 Standalone, vendor-neutral **pre-loop verifiable task bundle, leak-free split manifest, adversarial anti-hack grader fuzzer, and frontier curriculum factory** for RLVR, post-training, and agentic evaluation.
@@ -13,19 +16,39 @@ Standalone, vendor-neutral **pre-loop verifiable task bundle, leak-free split ma
   Human Golden (>=25% floor) + AZR Triplets + STP Hard Failures (0.2-0.8)
                                    |
                                    v
-         [ hardground-core: Split + Exact/MinHash/AST Leak Check ]
+         [ hardground-core: Vacuity Filter + Split + Leak Check ]
                                    |
             +----------------------+----------------------+
             |                                             |
             v                                             v
    VTB v1 Signed Bundle       Pre-Loop Gate       [ hardground-fuzz ]
-   (SHA-256 + BLAKE3 +   ---> (Bundle + Grader +  <--- (SQL / Python / Lean 4 /
-    Merkle + Ed25519)          Decontam + Floor)     JSON-Regex + Benign Checks)
+   (SHA-256 + BLAKE3 +   ---> (Bundle + Grader +  <--- (SQL/Vacuity/8-World /
+    Merkle + Ed25519 +         Decontam + Floor +       Python / Lean 4 /
+    eval_cone_blake3)          Exact Sign-Test)         JSON-Regex / Benign)
             |                                             |
             v                                             v
-   Open Exporters:                              Signed Grader, Decontam,
-   Durer | verl Parquet | TRL | JSONL           & Gate Attestation Reports
+   Open Exporters & Retention:                 Signed Grader, Decontam,
+   Durer (test_slices.json, --sealed-exam)     & Gate Attestation Reports
+   verl Parquet | TRL | JSONL
 ```
+
+## Installation
+
+### Python
+
+```bash
+pip install hardground
+```
+
+Prebuilt `cp311-abi3` wheels are published for Linux (`x86_64`, `aarch64`) and macOS (`arm64`) with zero runtime dependencies.
+
+### Rust CLI
+
+```bash
+cargo install hardground-cli
+```
+
+Prebuilt release binaries with SHA-256 checksums for Linux (`x86_64-unknown-linux-gnu`) and macOS (`aarch64-apple-darwin`) are attached to each [GitHub Release](https://github.com/david-engelmann/hardground/releases).
 
 ## Core Capabilities
 
@@ -89,8 +112,9 @@ cargo run -p hardground-cli -- gate \
   --decontam-report decontam.json --require-decontam \
   --public-key pk.hex --signing-key sk.hex --out pre_loop_gate.json
 
-# Export to verl Parquet, TRL, Durer (with eval_cone.json + test_slices.json), or JSONL
+# Export to verl Parquet, TRL, Durer (with eval_cone.json + test_slices.json + --sealed-exam), or JSONL
 cargo run -p hardground-cli -- export --bundle manifest.vtb.json --format durer --worlds 8 --out-dir ./out_durer
+cargo run -p hardground-cli -- export --bundle manifest.vtb.json --format durer --sealed-exam --slice-owner launch_v1 --out-dir ./sealed_exam
 cargo run -p hardground-cli -- export --bundle manifest.vtb.json --format verl --out-dir ./out_verl
 
 # Evaluate paired retention with deduplication and exact one-sided sign test
@@ -103,16 +127,20 @@ cargo run -p hardground-cli -- retention --base base_eval.jsonl --cand cand_eval
 import hardground
 
 keys = hardground.keygen()
+clean_train, vac_report = hardground.filter_vacuous_sql(train_pool)
 bundle = hardground.build_bundle(
     "demo-v1",
     "python_eval",
-    train_pool,
+    clean_train,
     test_pool,
     config={"seed": 7, "dev_size": 100, "anchor_size": 32},
     signing_key_hex=keys["secret_key_hex"],
+    drop_vacuous=True,
 )
 hardground.verify_bundle(bundle, public_key_hex=keys["public_key_hex"])
-hardground.export_bundle(bundle, "verl", "./out_verl")
+hardground.export_bundle(bundle, "durer", "./out_durer", worlds=8)
+hardground.claim_test_slice("./out_durer/test_slices.json", "python_eval", 0, 100, "run_1")
+retention = hardground.evaluate_retention("base_eval.jsonl", "cand_eval.jsonl", max_drop=0.05)
 ```
 
 ## Development
