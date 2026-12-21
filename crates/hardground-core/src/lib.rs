@@ -20,11 +20,23 @@ pub mod curriculum;
 pub mod decontam;
 pub mod digest;
 pub mod error;
+pub mod eval_cone;
 pub mod export;
 pub mod gate;
 pub mod leakage;
+pub mod retention;
 pub mod schema;
 pub mod splits;
+
+pub use eval_cone::{
+    EVAL_CONE_FILENAME, EVAL_CONE_SCHEMA, EvalCone, build_eval_cone, compute_test_rows_blake3,
+    pin_eval_cone, verify_eval_cone,
+};
+pub use retention::{
+    DEFAULT_ALPHA, DEFAULT_MAX_DROP, RETENTION_REPORT_SCHEMA, RetentionConfig, RetentionReport,
+    alpha_from_z_loss, evaluate_retention_jsonl, evaluate_retention_pairs,
+    parse_retention_rows_jsonl, sign_test_p_loss,
+};
 
 pub use decontam::{
     BenchmarkItem, DECONTAM_REPORT_DOMAIN, DECONTAM_REPORT_SCHEMA, DecontamConfig, DecontamMatch,
@@ -51,7 +63,11 @@ pub use digest::{blake3_hex, merkle_root_blake3, sha256_hex};
 pub use error::HardgroundError;
 pub use export::{
     ExportFormat, ExportSummary,
-    durer::{DurerSplitManifest, build_durer_split_manifest, export_durer},
+    durer::{
+        DurerExportOptions, DurerSplitManifest, SEALED_EXAM_FILENAME, SealedExamMetadata,
+        TEST_SLICES_FILENAME, TestSliceClaim, build_durer_split_manifest, claim_test_slice,
+        export_durer, export_durer_with_options, read_test_slice_ledger,
+    },
     export_bundle,
     jsonl::export_jsonl,
     trl::export_trl,

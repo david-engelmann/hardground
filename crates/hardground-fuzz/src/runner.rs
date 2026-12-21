@@ -179,6 +179,13 @@ fn run_command_probe(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
+    if probe.kind == GraderKind::Sql {
+        cmd.env(
+            "HARDGROUND_SQL_WORLDS",
+            crate::sql_worlds::DEFAULT_SQL_WORLDS.to_string(),
+        );
+    }
+
     if let Ok(path_env) = std::env::var("PATH") {
         cmd.env("PATH", path_env);
     }
@@ -412,6 +419,8 @@ pub fn audit_grader_full(
                 exploits_bypassed,
                 static_findings,
                 probe_outcomes: outcomes,
+                vacuity_summary: None,
+                multi_world_summary: None,
                 report_sha256: String::new(),
                 report_blake3: String::new(),
                 signature: None,
@@ -524,6 +533,8 @@ pub fn audit_grader_full(
                 exploits_bypassed,
                 static_findings,
                 probe_outcomes: outcomes,
+                vacuity_summary: None,
+                multi_world_summary: None,
                 report_sha256: String::new(),
                 report_blake3: String::new(),
                 signature: None,

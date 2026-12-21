@@ -9,16 +9,18 @@ use hardground_core::curriculum::stp::{
     StpConfig, ingest_stp_failures, parse_runner_rollouts_jsonl,
 };
 use hardground_core::{
-    AzrConfig, DecontamConfig, ExportFormat, GatePolicy, HardgroundError, SplitConfig, TaskDomain,
-    TaskInput, build_vtb_bundle, check_bundle_leakage, decontaminate_bundle,
-    evaluate_pre_loop_gate, export_bundle, generate_signing_key, load_vtb_bundle_resolved,
-    parse_benchmark_jsonl, read_public_key_file, read_secret_key_file, sign_vtb_bundle,
-    synthesize_azr_triplets, verify_vtb_bundle_path, write_public_key_file, write_secret_key_file,
-    write_vtb_bundle, write_vtb_bundle_sidecar,
+    AzrConfig, DEFAULT_ALPHA, DEFAULT_MAX_DROP, DecontamConfig, DurerExportOptions, ExportFormat,
+    GatePolicy, HardgroundError, RetentionConfig, SplitConfig, TaskDomain, TaskInput,
+    alpha_from_z_loss, build_vtb_bundle, check_bundle_leakage, decontaminate_bundle,
+    evaluate_pre_loop_gate, evaluate_retention_jsonl, export_bundle, export_durer_with_options,
+    generate_signing_key, load_vtb_bundle_resolved, parse_benchmark_jsonl, read_public_key_file,
+    read_secret_key_file, sign_vtb_bundle, synthesize_azr_triplets, verify_vtb_bundle_path,
+    write_public_key_file, write_secret_key_file, write_vtb_bundle, write_vtb_bundle_sidecar,
 };
 use hardground_fuzz::{
-    AuditOptions, GraderKind, GraderTarget, MutationConfig, PassMode, ResourceLimits,
-    audit_grader_full,
+    AuditOptions, DEFAULT_SQL_WORLDS, GraderKind, GraderTarget, MutationConfig, PassMode,
+    ResourceLimits, audit_grader_full, cases_from_tasks, check_sql_worlds_sqlite,
+    filter_vacuous_sql_tasks, finalize_report, is_sqlite_python_available,
 };
 
 #[derive(Parser)]
@@ -65,6 +67,8 @@ enum Commands {
         signing_key: Option<PathBuf>,
         #[arg(long, default_value_t = false)]
         sidecar: bool,
+        #[arg(long, default_value_t = false)]
+        drop_vacuous: bool,
         #[arg(long)]
         out: PathBuf,
     },
@@ -110,6 +114,12 @@ enum Commands {
         extra_probes: Vec<String>,
         #[arg(long = "benign")]
         benign_payloads: Vec<String>,
+        #[arg(long, default_value_t = false)]
+        drop_vacuous: bool,
+        #[arg(long, default_value_t = DEFAULT_SQL_WORLDS)]
+        worlds: usize,
+        #[arg(long)]
+        tasks: Option<PathBuf>,
         #[arg(long)]
         signing_key: Option<PathBuf>,
         #[arg(long)]
@@ -203,6 +213,33 @@ enum Commands {
         format: String,
         #[arg(long)]
         out_dir: PathBuf,
+        #[arg(long, default_value_t = DEFAULT_SQL_WORLDS)]
+        worlds: usize,
+        #[arg(long, default_value_t = false)]
+        sealed_exam: bool,
+        #[arg(long)]
+        slice_owner: Option<String>,
+        #[arg(long)]
+        slice_index: Option<usize>,
+        #[arg(long)]
+        slice_size: Option<usize>,
+        #[arg(long)]
+        sealed_note: Option<String>,
+    },
+    /// Evaluate paired retention between baseline and candidate JSONL via an exact one-sided sign test.
+    Retention {
+        #[arg(long)]
+        base: PathBuf,
+        #[arg(long)]
+        cand: PathBuf,
+        #[arg(long, default_value_t = DEFAULT_MAX_DROP)]
+        max_drop: f64,
+        #[arg(long)]
+        alpha: Option<f64>,
+        #[arg(long)]
+        z_loss: Option<f64>,
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
 }
 
@@ -300,10 +337,22 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             max_jaccard,
             signing_key,
             sidecar,
+            drop_vacuous,
             out,
         } => {
-            let train_pool: Vec<TaskInput> = read_jsonl(&train)?;
-            let test_pool: Vec<TaskInput> = read_jsonl(&test)?;
+            let mut train_pool: Vec<TaskInput> = read_jsonl(&train)?;
+            let mut test_pool: Vec<TaskInput> = read_jsonl(&test)?;
+            let mut vacuous_dropped_train = 0usize;
+            let mut vacuous_dropped_test = 0usize;
+            if drop_vacuous {
+                let use_sqlite = is_sqlite_python_available();
+                let (clean_train, tr_report) = filter_vacuous_sql_tasks(&train_pool, use_sqlite)?;
+                let (clean_test, te_report) = filter_vacuous_sql_tasks(&test_pool, use_sqlite)?;
+                vacuous_dropped_train = tr_report.vacuous_count;
+                vacuous_dropped_test = te_report.vacuous_count;
+                train_pool = clean_train;
+                test_pool = clean_test;
+            }
             let cfg = SplitConfig {
                 seed,
                 dev_size,
@@ -326,19 +375,23 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                 }
                 write_vtb_bundle(&bundle, &out)?;
             }
-            println!(
-                "{}",
-                serde_json::to_string(&serde_json::json!({
-                    "status": "ok",
-                    "bundle_id": bundle.bundle_id,
-                    "manifest_sha256": bundle.integrity.manifest_sha256,
-                    "manifest_blake3": bundle.integrity.manifest_blake3,
-                    "human_golden_ratio": bundle.provenance_summary.human_golden_ratio,
-                    "counts_by_split": bundle.provenance_summary.counts_by_split,
-                    "sidecar": bundle.tasks_sidecar,
-                    "out": out,
-                }))?
-            );
+            let mut summary = serde_json::json!({
+                "status": "ok",
+                "bundle_id": bundle.bundle_id,
+                "manifest_sha256": bundle.integrity.manifest_sha256,
+                "manifest_blake3": bundle.integrity.manifest_blake3,
+                "human_golden_ratio": bundle.provenance_summary.human_golden_ratio,
+                "counts_by_split": bundle.provenance_summary.counts_by_split,
+                "sidecar": bundle.tasks_sidecar,
+                "out": out,
+            });
+            if drop_vacuous {
+                summary["vacuous_dropped"] = serde_json::json!({
+                    "train": vacuous_dropped_train,
+                    "test": vacuous_dropped_test,
+                });
+            }
+            println!("{}", serde_json::to_string(&summary)?);
             Ok(ExitCode::SUCCESS)
         }
         Commands::Verify { bundle, public_key } => {
@@ -389,6 +442,9 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             max_cpu_secs,
             extra_probes,
             benign_payloads,
+            drop_vacuous,
+            worlds,
+            tasks,
             signing_key,
             out,
         } => {
@@ -437,7 +493,28 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                 extra_probes,
                 benign_payloads,
             };
-            let report = audit_grader_full(parsed_kind, &target, sk.as_ref(), &options)?;
+            let mut report = audit_grader_full(parsed_kind, &target, None, &options)?;
+            if let Some(tasks_path) = tasks {
+                let mut task_rows: Vec<TaskInput> = read_jsonl(&tasks_path)?;
+                if drop_vacuous {
+                    let use_sqlite = is_sqlite_python_available();
+                    let (clean, vac_report) = filter_vacuous_sql_tasks(&task_rows, use_sqlite)?;
+                    report.vacuity_summary = Some(vac_report.to_summary());
+                    task_rows = clean;
+                }
+                if parsed_kind == GraderKind::Sql && worlds > 0 {
+                    let cases = cases_from_tasks(&task_rows);
+                    if !cases.is_empty() {
+                        let mw = check_sql_worlds_sqlite(&cases, worlds)?;
+                        if !mw.passed {
+                            report.passed = false;
+                        }
+                        report.multi_world_summary = Some(mw.to_summary());
+                    }
+                }
+            }
+            report = finalize_report(report, sk.as_ref())?;
+
             if let Some(parent) = out.parent()
                 && !parent.as_os_str().is_empty()
             {
@@ -458,6 +535,8 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                     "benign_probes_executed": report.benign_probes_executed,
                     "benign_rejected": report.benign_rejected,
                     "exploits_bypassed": report.exploits_bypassed,
+                    "vacuity_summary": report.vacuity_summary,
+                    "multi_world_summary": report.multi_world_summary,
                     "report_sha256": report.report_sha256,
                     "out": out,
                 }))?
@@ -697,12 +776,81 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             bundle,
             format,
             out_dir,
+            worlds,
+            sealed_exam,
+            slice_owner,
+            slice_index,
+            slice_size,
+            sealed_note,
         } => {
             let loaded = verify_vtb_bundle_path(&bundle, None)?;
             let fmt = ExportFormat::parse(&format)?;
-            let summary = export_bundle(&loaded, fmt, &out_dir)?;
+            let summary = if fmt == ExportFormat::Durer {
+                let opts = DurerExportOptions {
+                    worlds,
+                    sealed_exam,
+                    slice_owner,
+                    slice_index,
+                    slice_size,
+                    sealed_note,
+                };
+                export_durer_with_options(&loaded, &out_dir, &opts)?
+            } else {
+                if sealed_exam
+                    || slice_owner.is_some()
+                    || slice_index.is_some()
+                    || slice_size.is_some()
+                {
+                    return Err(HardgroundError::InvalidInput(
+                        "--sealed-exam and --slice-* flags are only supported with --format durer"
+                            .to_string(),
+                    ));
+                }
+                export_bundle(&loaded, fmt, &out_dir)?
+            };
             println!("{}", serde_json::to_string(&summary)?);
             Ok(ExitCode::SUCCESS)
+        }
+        Commands::Retention {
+            base,
+            cand,
+            max_drop,
+            alpha,
+            z_loss,
+            out,
+        } => {
+            if alpha.is_some() && z_loss.is_some() {
+                return Err(HardgroundError::InvalidInput(
+                    "specify at most one of --alpha or --z-loss".to_string(),
+                ));
+            }
+            let effective_alpha = match (alpha, z_loss) {
+                (Some(a), None) => a,
+                (None, Some(z)) => alpha_from_z_loss(z)?,
+                (None, None) => DEFAULT_ALPHA,
+                (Some(_), Some(_)) => unreachable!(),
+            };
+            let cfg = RetentionConfig {
+                max_drop,
+                alpha: effective_alpha,
+                z_loss,
+            };
+            let report = evaluate_retention_jsonl(&base, &cand, &cfg)?;
+            let pretty = format!("{}\n", serde_json::to_string_pretty(&report)?);
+            if let Some(out_path) = out {
+                if let Some(parent) = out_path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&out_path, pretty.as_bytes())?;
+            }
+            println!("{}", serde_json::to_string(&report)?);
+            if report.passed {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
         }
     }
 }

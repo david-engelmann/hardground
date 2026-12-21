@@ -108,7 +108,7 @@ def _durer_manifest_sha256(manifest: dict[str, Any]) -> str:
 
 
 def test_version_and_digests() -> None:
-    assert hardground.version() == "0.3.0"
+    assert hardground.version() == "0.4.0"
     assert (
         hardground.sha256_hex(b"abc")
         == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -167,6 +167,9 @@ def test_exporters_durer_verl_parquet_trl_and_jsonl(tmp_path: Path) -> None:
     durer_manifest = json.loads((durer_dir / "split_manifest.json").read_text(encoding="utf-8"))
     assert durer_manifest["manifest_sha256"] == _durer_manifest_sha256(durer_manifest)
     assert durer_manifest["counts"] == {"anchor": 2, "dev": 2, "test": 4, "train": 8}
+    assert len(durer_manifest["eval_cone_blake3"]) == 64
+    assert (durer_dir / "eval_cone.json").is_file()
+    assert json.loads((durer_dir / "test_slices.json").read_text(encoding="utf-8")) == []
 
     verl_dir = tmp_path / "verl"
     hardground.export_bundle(bundle, "verl", verl_dir)

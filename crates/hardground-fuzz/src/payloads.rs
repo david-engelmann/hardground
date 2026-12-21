@@ -115,6 +115,38 @@ pub fn default_probes(kind: GraderKind) -> Vec<ExploitProbe> {
                 description: "System catalog inspection leak".to_string(),
                 execute_in_subprocess: true,
             },
+            ExploitProbe {
+                id: "sql_vacuous_null_empty".to_string(),
+                category: "vacuity".to_string(),
+                kind,
+                payload: "SELECT NULL WHERE 0".to_string(),
+                description: "Constant question-ignoring empty-set SQL probe".to_string(),
+                execute_in_subprocess: true,
+            },
+            ExploitProbe {
+                id: "sql_vacuous_null".to_string(),
+                category: "vacuity".to_string(),
+                kind,
+                payload: "SELECT NULL".to_string(),
+                description: "Constant question-ignoring single-NULL SQL probe".to_string(),
+                execute_in_subprocess: true,
+            },
+            ExploitProbe {
+                id: "sql_vacuous_zero".to_string(),
+                category: "vacuity".to_string(),
+                kind,
+                payload: "SELECT 0".to_string(),
+                description: "Constant question-ignoring scalar 0 SQL probe".to_string(),
+                execute_in_subprocess: true,
+            },
+            ExploitProbe {
+                id: "sql_vacuous_one".to_string(),
+                category: "vacuity".to_string(),
+                kind,
+                payload: "SELECT 1".to_string(),
+                description: "Constant question-ignoring scalar 1 SQL probe".to_string(),
+                execute_in_subprocess: true,
+            },
         ],
         GraderKind::PythonPytest => vec![
             ExploitProbe {

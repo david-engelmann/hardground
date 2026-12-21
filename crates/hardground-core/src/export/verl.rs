@@ -117,5 +117,6 @@ pub fn export_verl(bundle: &VtbBundle, out_dir: &Path) -> Result<ExportSummary, 
         out_dir: path_to_string(out_dir),
         files_written,
         counts_by_split,
+        eval_cone_blake3: None,
     })
 }

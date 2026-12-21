@@ -32,16 +32,28 @@ pub mod mutate;
 pub mod payloads;
 pub mod report;
 pub mod runner;
+pub mod sql_worlds;
 pub mod static_screen;
+pub mod vacuity;
 
 pub use mutate::{MutationConfig, generate_mutated_probes};
 pub use payloads::{ExploitProbe, GraderKind, default_probes};
 pub use report::{
     GRADER_REPORT_DOMAIN, GRADER_REPORT_SCHEMA, GraderSoundnessReport, ProbeOutcome,
-    verify_grader_report,
+    finalize_report, verify_grader_report,
 };
 pub use runner::{
     AuditOptions, GraderTarget, PassMode, ResourceLimits, audit_grader, audit_grader_full,
     audit_grader_with_options,
 };
+pub use sql_worlds::{
+    DEFAULT_SQL_WORLDS, MultiWorldReport, MultiWorldSummary, SqlWorldCase, SqlWorldCheckResult,
+    cases_from_tasks, check_sql_worlds_pure, check_sql_worlds_sqlite, is_sqlite_python_available,
+    normalize_sql_rows, sql_rows_equivalent,
+};
 pub use static_screen::{FindingSeverity, StaticFinding, screen_grader_source};
+pub use vacuity::{
+    VACUOUS_SQL_QUERIES, VacuityFinding, VacuityReason, VacuityReport, VacuitySummary,
+    classify_vacuous_sql_rows, detect_vacuous_sql_tasks, filter_vacuous_sql_tasks,
+    is_vacuous_sql_rows, is_vacuous_sql_scalar,
+};

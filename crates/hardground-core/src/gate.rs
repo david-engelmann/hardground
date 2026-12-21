@@ -140,6 +140,25 @@ struct GraderStaticFindingView {
     message: String,
 }
 
+#[derive(Deserialize, Serialize)]
+struct MultiWorldSummaryView {
+    worlds_requested: usize,
+    backend: String,
+    cases_checked: usize,
+    cases_passed: usize,
+    passed: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct VacuitySummaryView {
+    total_rows: usize,
+    vacuous_count: usize,
+    clean_count: usize,
+    sqlite_probed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    vacuous_ids: Vec<String>,
+}
+
 #[derive(Deserialize)]
 struct RawGraderSoundnessReport {
     schema_version: String,
@@ -158,6 +177,10 @@ struct RawGraderSoundnessReport {
     exploits_bypassed: Vec<String>,
     static_findings: Vec<GraderStaticFindingView>,
     probe_outcomes: Vec<GraderProbeOutcomeView>,
+    #[serde(default)]
+    vacuity_summary: Option<VacuitySummaryView>,
+    #[serde(default)]
+    multi_world_summary: Option<MultiWorldSummaryView>,
     report_sha256: String,
     report_blake3: String,
     #[serde(default)]
@@ -172,6 +195,8 @@ struct GraderReportHashView<'a> {
     benign_rejected: &'a Vec<String>,
     exploits_bypassed: &'a [String],
     grader_kind: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    multi_world_summary: &'a Option<MultiWorldSummaryView>,
     #[serde(skip_serializing_if = "is_zero")]
     mutated_probes_executed: usize,
     passed: bool,
@@ -182,6 +207,8 @@ struct GraderReportHashView<'a> {
     static_findings: &'a [GraderStaticFindingView],
     target_blake3: &'a str,
     target_sha256: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vacuity_summary: &'a Option<VacuitySummaryView>,
 }
 
 /// Verify a `hardground.grader_soundness.v1` JSON document and return its `GraderSoundnessRef`.
@@ -202,6 +229,7 @@ pub fn verify_grader_report_json(
         benign_rejected: &raw.benign_rejected,
         exploits_bypassed: &raw.exploits_bypassed,
         grader_kind: &raw.grader_kind,
+        multi_world_summary: &raw.multi_world_summary,
         mutated_probes_executed: raw.mutated_probes_executed,
         passed: raw.passed,
         probe_outcomes: &raw.probe_outcomes,
@@ -211,6 +239,7 @@ pub fn verify_grader_report_json(
         static_findings: &raw.static_findings,
         target_blake3: &raw.target_blake3,
         target_sha256: &raw.target_sha256,
+        vacuity_summary: &raw.vacuity_summary,
     };
     let bytes = serde_json::to_vec(&payload)?;
     let sha = sha256_hex(&bytes);

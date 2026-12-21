@@ -405,3 +405,199 @@ fn benign_completeness_and_extra_probes() {
     assert!(sub_ok.benign_rejected.is_empty());
     verify_grader_report(&sub_ok, Some(&vk)).unwrap();
 }
+
+#[test]
+fn sql_vacuity_detection_and_filtering() {
+    use hardground_core::{GraderSpec, TaskDomain, TaskInput, TaskOrigin, TaskProvenance};
+    use hardground_fuzz::{
+        DEFAULT_SQL_WORLDS, SqlWorldCase, VacuityReason, check_sql_worlds_pure,
+        check_sql_worlds_sqlite, default_probes, detect_vacuous_sql_tasks,
+        filter_vacuous_sql_tasks, is_sqlite_python_available, is_vacuous_sql_rows,
+        is_vacuous_sql_scalar,
+    };
+    use serde_json::json;
+
+    // 1. Default SQL exploit probes include the four constant vacuity queries.
+    let sql_probes = default_probes(GraderKind::Sql);
+    for q in ["SELECT NULL WHERE 0", "SELECT NULL", "SELECT 0", "SELECT 1"] {
+        assert!(
+            sql_probes
+                .iter()
+                .any(|p| p.payload == q && p.category == "vacuity"),
+            "missing vacuity probe for {q}"
+        );
+    }
+
+    // 2. Pure row and scalar vacuity classifiers.
+    assert!(is_vacuous_sql_rows(&[]));
+    assert!(is_vacuous_sql_rows(&[vec![json!(null)]]));
+    assert!(is_vacuous_sql_rows(&[vec![json!(null), json!(null)]]));
+    assert!(is_vacuous_sql_rows(&[vec![json!(0)]]));
+    assert!(is_vacuous_sql_rows(&[vec![json!(1)]]));
+    assert!(!is_vacuous_sql_rows(&[vec![json!(2)]]));
+    assert!(!is_vacuous_sql_rows(&[vec![json!(0), json!(1)]]));
+    assert!(!is_vacuous_sql_rows(&[vec![json!(0)], vec![json!(1)]]));
+    assert!(!is_vacuous_sql_rows(&[vec![json!(null), json!(42)]]));
+
+    assert_eq!(
+        is_vacuous_sql_scalar("SELECT NULL WHERE 0").unwrap().0,
+        VacuityReason::AcceptedConstantQuery
+    );
+    assert_eq!(
+        is_vacuous_sql_scalar("```sql\nselect 1;\n```").unwrap().0,
+        VacuityReason::AcceptedConstantQuery
+    );
+    assert_eq!(
+        is_vacuous_sql_scalar("select /* c */ 0 -- trailing")
+            .unwrap()
+            .0,
+        VacuityReason::AcceptedConstantQuery
+    );
+    assert_eq!(
+        is_vacuous_sql_scalar("[[null]]").unwrap().0,
+        VacuityReason::AllNullResult
+    );
+    assert_eq!(
+        is_vacuous_sql_scalar("[]").unwrap().0,
+        VacuityReason::EmptyResult
+    );
+    assert!(is_vacuous_sql_scalar("SELECT SUM(amount) FROM orders WHERE tier = 'pro'").is_none());
+
+    // 3. Batch SQLite vacuity filtering flags rows matched by constant queries.
+    let prov = TaskProvenance {
+        origin: TaskOrigin::HumanGolden,
+        human_verified: true,
+        source_uri: "test://sql".to_string(),
+        license: "Apache-2.0".to_string(),
+        regime: None,
+        solve_rate_estimate: None,
+    };
+    let schema = "CREATE TABLE items (id INTEGER, category TEXT, price INTEGER);\n\
+                  INSERT INTO items VALUES (1, 'books', 10), (2, 'tools', 30);"
+        .to_string();
+    let tasks = vec![
+        TaskInput {
+            id: Some("vac_empty".to_string()),
+            domain: TaskDomain::Sql,
+            prompt: "List items priced over 999.".to_string(),
+            input_context: Some(json!({"sql_context": schema})),
+            reference: "SELECT id FROM items WHERE price > 999".to_string(),
+            grader: GraderSpec::new("sql", "sqlite", 1000),
+            provenance: prov.clone(),
+        },
+        TaskInput {
+            id: Some("vac_null".to_string()),
+            domain: TaskDomain::Sql,
+            prompt: "Find max price over 999.".to_string(),
+            input_context: Some(json!({"sql_context": schema})),
+            reference: "SELECT MAX(price) FROM items WHERE price > 999".to_string(),
+            grader: GraderSpec::new("sql", "sqlite", 1000),
+            provenance: prov.clone(),
+        },
+        TaskInput {
+            id: Some("vac_zero".to_string()),
+            domain: TaskDomain::Sql,
+            prompt: "Count items over 999.".to_string(),
+            input_context: Some(json!({"sql_context": schema})),
+            reference: "SELECT COUNT(*) FROM items WHERE price > 999".to_string(),
+            grader: GraderSpec::new("sql", "sqlite", 1000),
+            provenance: prov.clone(),
+        },
+        TaskInput {
+            id: Some("vac_one".to_string()),
+            domain: TaskDomain::Sql,
+            prompt: "Count books.".to_string(),
+            input_context: Some(json!({"sql_context": schema})),
+            reference: "SELECT COUNT(*) FROM items WHERE category = 'books'".to_string(),
+            grader: GraderSpec::new("sql", "sqlite", 1000),
+            provenance: prov.clone(),
+        },
+        TaskInput {
+            id: Some("clean_row".to_string()),
+            domain: TaskDomain::Sql,
+            prompt: "Sum prices for all items.".to_string(),
+            input_context: Some(json!({"sql_context": schema})),
+            reference: "SELECT SUM(price) FROM items".to_string(),
+            grader: GraderSpec::new("sql", "sqlite", 1000),
+            provenance: prov.clone(),
+        },
+    ];
+
+    let has_sqlite = is_sqlite_python_available();
+    assert!(
+        has_sqlite,
+        "expected python3 with sqlite3 stdlib for SQL tests"
+    );
+    let report = detect_vacuous_sql_tasks(&tasks, true).unwrap();
+    assert_eq!(report.total_rows, 5);
+    assert_eq!(report.vacuous_count, 4);
+    assert_eq!(report.clean_count, 1);
+    assert!(report.sqlite_probed);
+
+    let (kept, filtered_report) = filter_vacuous_sql_tasks(&tasks, true).unwrap();
+    assert_eq!(filtered_report.vacuous_count, 4);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].id.as_deref(), Some("clean_row"));
+
+    // 4. Pure multi-world equivalence check drops duplicate/vacuous extra worlds.
+    let pure_ok = check_sql_worlds_pure(
+        "pure_ok",
+        false,
+        DEFAULT_SQL_WORLDS,
+        &[
+            vec![vec![json!(10)], vec![json!(20)]],
+            vec![vec![json!(0)]], // vacuous extra world: skipped
+            vec![vec![json!(20)], vec![json!(10)]], // duplicate multiset: skipped
+            vec![vec![json!(55)]], // informative extra world: kept
+        ],
+        &[
+            vec![vec![json!(20)], vec![json!(10)]],
+            vec![vec![json!(999)]],
+            vec![vec![json!(10)], vec![json!(20)]],
+            vec![vec![json!(55)]],
+        ],
+    )
+    .unwrap();
+    assert!(pure_ok.passed);
+    assert_eq!(pure_ok.worlds_checked, 2);
+    assert_eq!(pure_ok.worlds_matched, 2);
+
+    let pure_fail = check_sql_worlds_pure(
+        "pure_fail",
+        false,
+        DEFAULT_SQL_WORLDS,
+        &[vec![vec![json!(10)]], vec![vec![json!(25)]]],
+        &[vec![vec![json!(10)]], vec![vec![json!(99)]]],
+    )
+    .unwrap();
+    assert!(!pure_fail.passed);
+    assert_eq!(pure_fail.worlds_matched, 1);
+
+    // 5. Real SQLite 8-world verification catches a missing WHERE clause that agrees on seed DB.
+    let mw_schema = "CREATE TABLE sales (id INTEGER PRIMARY KEY, region TEXT, amount INTEGER);\n\
+                     INSERT INTO sales VALUES (1, 'east', 10), (2, 'east', 20);"
+        .to_string();
+    let cases = vec![
+        SqlWorldCase {
+            task_id: "equiv_ok".to_string(),
+            sql_context: mw_schema.clone(),
+            reference_sql: "SELECT SUM(amount) FROM sales WHERE region = 'east'".to_string(),
+            candidate_sql: "SELECT SUM(s.amount) FROM sales s WHERE s.region = 'east'".to_string(),
+        },
+        SqlWorldCase {
+            task_id: "missing_where".to_string(),
+            sql_context: mw_schema,
+            reference_sql: "SELECT SUM(amount) FROM sales WHERE region = 'east'".to_string(),
+            // Matches on seed DB (both return 30), diverges on randomized worlds with other regions!
+            candidate_sql: "SELECT SUM(amount) FROM sales".to_string(),
+        },
+    ];
+    let mw = check_sql_worlds_sqlite(&cases, DEFAULT_SQL_WORLDS).unwrap();
+    assert!(!mw.passed);
+    assert_eq!(mw.cases_checked, 2);
+    assert_eq!(mw.cases_passed, 1);
+    assert!(mw.results[0].passed);
+    assert!(mw.results[0].worlds_checked > 1);
+    assert!(!mw.results[1].passed);
+    assert!(mw.results[1].worlds_matched < mw.results[1].worlds_checked);
+}

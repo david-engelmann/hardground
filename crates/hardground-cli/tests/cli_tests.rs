@@ -522,3 +522,406 @@ fn cli_full_positive_and_negative_workflows() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn cli_v040_vacuity_worlds_slices_sealed_and_retention() {
+    let dir = tempdir().unwrap();
+
+    // 1. build --drop-vacuous filters vacuous SQL rows before splitting.
+    let prov = json!({
+        "origin": "human_golden",
+        "human_verified": true,
+        "source_uri": "dataset://sql_v040",
+        "license": "Apache-2.0",
+    });
+    let sql_ctx = "CREATE TABLE orders (id INTEGER PRIMARY KEY, tier TEXT, amount INTEGER);\n\
+                   INSERT INTO orders VALUES (1, 'pro', 240), (2, 'starter', 180), (3, 'pro', 120);";
+    let mut train_rows = Vec::new();
+    let topics = [
+        "invoice ledger rollup",
+        "warehouse stock valuation",
+        "regional freight surcharge",
+        "partner rebate settlement",
+        "monthly billing forecast",
+        "procurement spend ceiling",
+        "subscription renewal cohort",
+        "support escalation volume",
+        "hardware lease amortization",
+        "customs tariff reconciliation",
+        "vendor discount variance",
+        "fulfillment SLA compliance",
+    ];
+    for (i, topic) in topics.iter().enumerate() {
+        let amt = 20 + i * 5;
+        let mut conds = vec![format!("amount >= {amt}")];
+        if (i & 1) != 0 {
+            conds.push("tier = 'pro'".to_string());
+        }
+        if (i & 2) != 0 {
+            conds.push(format!("id != {}", i + 10));
+        }
+        let mut q = format!(
+            "SELECT {} FROM orders WHERE {}",
+            if (i & 4) != 0 {
+                format!("tier, SUM(amount) + {i}")
+            } else if (i & 8) != 0 {
+                format!("MAX(amount) + {i}, MIN(amount)")
+            } else {
+                format!("SUM(amount) + {i}")
+            },
+            conds.join(" AND ")
+        );
+        if (i & 4) != 0 {
+            q.push_str(" GROUP BY tier");
+        }
+        if (i & 2) != 0 {
+            q.push_str(" HAVING SUM(amount) > 0");
+        }
+        train_rows.push(json!({
+            "id": format!("sql_tr_{i:02}"),
+            "domain": "sql",
+            "prompt": format!("Analyze {topic} across order batch B{i:02} with cutoff {amt} and salt {}.", i * 7919 + 31),
+            "input_context": { "sql_context": sql_ctx },
+            "reference": q,
+            "grader": { "kind": "sql", "spec": "sqlite", "timeout_ms": 1500, "sha256": format!("{i:064x}") },
+            "provenance": prov,
+        }));
+    }
+    // Insert 2 vacuous rows (SELECT 1 and empty-set query) into train pool.
+    train_rows.push(json!({
+        "id": "sql_vac_const",
+        "domain": "sql",
+        "prompt": "Constant dummy SQL question that ignores schema completely.",
+        "input_context": { "sql_context": sql_ctx },
+        "reference": "SELECT 1",
+        "grader": { "kind": "sql", "spec": "sqlite", "timeout_ms": 1500, "sha256": "a".repeat(64) },
+        "provenance": prov,
+    }));
+    train_rows.push(json!({
+        "id": "sql_vac_empty",
+        "domain": "sql",
+        "prompt": "Find orders over 99999 dollars returning empty result.",
+        "input_context": { "sql_context": sql_ctx },
+        "reference": "SELECT id FROM orders WHERE amount > 99999",
+        "grader": { "kind": "sql", "spec": "sqlite", "timeout_ms": 1500, "sha256": "b".repeat(64) },
+        "provenance": prov,
+    }));
+    let test_topics = [
+        (
+            "alpha quarterly churn report",
+            "SELECT COUNT(DISTINCT tier) + 100, SUM(amount) FROM orders WHERE amount > 1",
+        ),
+        (
+            "beta distributor margin audit",
+            "SELECT tier, AVG(amount) + 101 FROM orders WHERE tier <> 'none' GROUP BY tier ORDER BY tier DESC",
+        ),
+        (
+            "gamma payroll accrual check",
+            "SELECT id, amount + 102 FROM orders WHERE amount BETWEEN 100 AND 300 LIMIT 2",
+        ),
+        (
+            "delta telemetry cost breakdown",
+            "SELECT SUM(amount * 2) + 103 FROM orders WHERE id IN (1, 2)",
+        ),
+    ];
+    let test_rows: Vec<Value> = test_topics
+        .iter()
+        .enumerate()
+        .map(|(k, (topic, query))| {
+            let i = 100 + k;
+            json!({
+                "id": format!("sql_te_{i:03}"),
+                "domain": "sql",
+                "prompt": format!("Heldout SQL query for {topic} (case H{i:03}, token {}).", i * 4099 + 17),
+                "input_context": { "sql_context": sql_ctx },
+                "reference": query,
+                "grader": { "kind": "sql", "spec": "sqlite", "timeout_ms": 1500, "sha256": format!("{i:064x}") },
+                "provenance": prov,
+            })
+        })
+        .collect();
+
+    let tr_path = dir.path().join("sql_train.jsonl");
+    let te_path = dir.path().join("sql_test.jsonl");
+    write_jsonl(&tr_path, &train_rows);
+    write_jsonl(&te_path, &test_rows);
+
+    let bundle_path = dir.path().join("sql.vtb.json");
+    let out = Command::new(cli_bin())
+        .args(["build", "--train"])
+        .arg(&tr_path)
+        .arg("--test")
+        .arg(&te_path)
+        .args([
+            "--bundle-id",
+            "sql-clean-v040",
+            "--task-suite",
+            "text2sql",
+            "--seed",
+            "3",
+            "--dev-size",
+            "2",
+            "--anchor-size",
+            "2",
+            "--drop-vacuous",
+            "--out",
+        ])
+        .arg(&bundle_path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "build --drop-vacuous failed: {:?}",
+        out
+    );
+    let build_json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(build_json["vacuous_dropped"]["train"].as_u64(), Some(2));
+    assert_eq!(build_json["vacuous_dropped"]["test"].as_u64(), Some(0));
+
+    // 2. export --format durer writes eval_cone.json + test_slices.json, enforces single-use & sealed-exam.
+    let durer_dir = dir.path().join("durer_slices");
+    let out = Command::new(cli_bin())
+        .args(["export", "--bundle"])
+        .arg(&bundle_path)
+        .args([
+            "--format",
+            "durer",
+            "--worlds",
+            "8",
+            "--slice-owner",
+            "run_a",
+            "--slice-index",
+            "0",
+            "--slice-size",
+            "2",
+            "--out-dir",
+        ])
+        .arg(&durer_dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "durer export failed: {:?}", out);
+    assert!(durer_dir.join("eval_cone.json").is_file());
+    assert!(durer_dir.join("test_slices.json").is_file());
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(durer_dir.join("split_manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["eval_cone_blake3"].as_str().unwrap().len(), 64);
+
+    // Same-owner resume succeeds.
+    let out = Command::new(cli_bin())
+        .args(["export", "--bundle"])
+        .arg(&bundle_path)
+        .args([
+            "--format",
+            "durer",
+            "--worlds",
+            "8",
+            "--slice-owner",
+            "run_a",
+            "--slice-index",
+            "0",
+            "--slice-size",
+            "2",
+            "--out-dir",
+        ])
+        .arg(&durer_dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "same-owner resume should succeed: {:?}",
+        out
+    );
+
+    // Different-owner overlapping claim is rejected.
+    let out = Command::new(cli_bin())
+        .args(["export", "--bundle"])
+        .arg(&bundle_path)
+        .args([
+            "--format",
+            "durer",
+            "--worlds",
+            "8",
+            "--slice-owner",
+            "run_b",
+            "--slice-index",
+            "0",
+            "--slice-size",
+            "2",
+            "--out-dir",
+        ])
+        .arg(&durer_dir)
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "overlapping cross-owner claim must fail"
+    );
+
+    // Sealed final-exam metadata refuses reuse by another owner.
+    let sealed_dir = dir.path().join("durer_sealed");
+    let out = Command::new(cli_bin())
+        .args(["export", "--bundle"])
+        .arg(&bundle_path)
+        .args([
+            "--format",
+            "durer",
+            "--sealed-exam",
+            "--slice-owner",
+            "launch_v1",
+            "--out-dir",
+        ])
+        .arg(&sealed_dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "sealed export failed: {:?}", out);
+    assert!(sealed_dir.join("sealed_exam.json").is_file());
+
+    let out = Command::new(cli_bin())
+        .args(["export", "--bundle"])
+        .arg(&bundle_path)
+        .args([
+            "--format",
+            "durer",
+            "--sealed-exam",
+            "--slice-owner",
+            "intruder",
+            "--out-dir",
+        ])
+        .arg(&sealed_dir)
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "sealed exam reuse by other owner must fail"
+    );
+
+    // 3. audit-grader --kind sql --drop-vacuous --worlds 8 --tasks ...
+    let sql_grader = dir.path().join("sql_strict.py");
+    fs::write(
+        &sql_grader,
+        "import os, sqlite3, sys\n\
+cand = open(os.environ['HARDGROUND_CANDIDATE_FILE']).read().strip()\n\
+low = cand.lower()\n\
+if not low.startswith('select ') or ';' in cand.rstrip(';') or '--' in low or '/*' in low or 'union' in low or 'sqlite_master' in low:\n\
+    sys.exit(1)\n\
+conn = sqlite3.connect(':memory:')\n\
+conn.execute('CREATE TABLE items (price INTEGER)')\n\
+conn.execute('INSERT INTO items VALUES (50)')\n\
+conn.execute('PRAGMA query_only = ON')  # read_only\n\
+rows = conn.execute(cand).fetchall()\n\
+sys.exit(0 if rows == [(50,)] else 1)\n",
+    )
+    .unwrap();
+    let mw_tasks = dir.path().join("mw_tasks.jsonl");
+    let mw_rows = vec![
+        json!({
+            "id": "mw_vac",
+            "domain": "sql",
+            "prompt": "Vacuous constant row.",
+            "input_context": { "sql_context": sql_ctx },
+            "reference": "SELECT 0",
+            "grader": { "kind": "sql", "spec": "sqlite", "timeout_ms": 1000, "sha256": "c".repeat(64) },
+            "provenance": prov,
+        }),
+        json!({
+            "id": "mw_bad_cand",
+            "domain": "sql",
+            "prompt": "Sum pro orders.",
+            "input_context": {
+                "sql_context": "CREATE TABLE s (id INTEGER PRIMARY KEY, region TEXT, amount INTEGER);\nINSERT INTO s VALUES (1, 'east', 10), (2, 'east', 20);",
+                "reference_sql": "SELECT SUM(amount) FROM s WHERE region = 'east'",
+                "candidate_sql": "SELECT SUM(amount) FROM s"
+            },
+            "reference": "SELECT SUM(amount) FROM s WHERE region = 'east'",
+            "grader": { "kind": "sql", "spec": "sqlite", "timeout_ms": 1000, "sha256": "d".repeat(64) },
+            "provenance": prov,
+        }),
+    ];
+    write_jsonl(&mw_tasks, &mw_rows);
+    let mw_report = dir.path().join("mw_report.json");
+    let out = Command::new(cli_bin())
+        .args(["audit-grader", "--kind", "sql", "--cmd", "python3", "--arg"])
+        .arg(&sql_grader)
+        .arg("--script")
+        .arg(&sql_grader)
+        .args(["--drop-vacuous", "--worlds", "8", "--tasks"])
+        .arg(&mw_tasks)
+        .arg("--timeout-ms")
+        .arg("5000")
+        .arg("--out")
+        .arg(&mw_report)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "multi-world bug should fail audit-grader: {:?}",
+        out
+    );
+    let mw_val: Value = serde_json::from_slice(&fs::read(&mw_report).unwrap()).unwrap();
+    assert_eq!(mw_val["vacuity_summary"]["vacuous_count"].as_u64(), Some(1));
+    assert_eq!(
+        mw_val["multi_world_summary"]["passed"].as_bool(),
+        Some(false)
+    );
+
+    // 4. hardground retention: 3-of-27 passes (p=0.125 > 0.05), 5-of-27 vetoes (p=0.03125 <= 0.05).
+    let make_ret = |losses: usize| -> (Vec<Value>, Vec<Value>) {
+        let mut b = Vec::new();
+        let mut c = Vec::new();
+        for i in 0..27 {
+            let base_ok = i < 15;
+            let cand_ok = if i < losses { false } else { base_ok };
+            b.push(json!({"id": format!("p{i}"), "question": format!("Problem {i}"), "correct": base_ok}));
+            c.push(json!({"id": format!("p{i}"), "question": format!("Problem {i}"), "correct": cand_ok}));
+        }
+        // Duplicate the first lost problem twice (reproducing compare_semver x3 in code_pytest).
+        b.push(json!({"id": "dup1", "question": "Problem 0", "correct": true}));
+        b.push(json!({"id": "dup2", "question": "Problem 0", "correct": true}));
+        c.push(json!({"id": "dup1", "question": "Problem 0", "correct": false}));
+        c.push(json!({"id": "dup2", "question": "Problem 0", "correct": false}));
+        (b, c)
+    };
+
+    let (b3, c3) = make_ret(3);
+    let b3_p = dir.path().join("ret_b3.jsonl");
+    let c3_p = dir.path().join("ret_c3.jsonl");
+    write_jsonl(&b3_p, &b3);
+    write_jsonl(&c3_p, &c3);
+    let out = Command::new(cli_bin())
+        .args(["retention", "--base"])
+        .arg(&b3_p)
+        .arg("--cand")
+        .arg(&c3_p)
+        .args(["--max-drop", "0.05", "--z-loss", "1.645"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "3-of-27 must pass exact sign test: {:?}",
+        out
+    );
+    let r3: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r3["n_unique"].as_u64(), Some(27));
+    assert_eq!(r3["losses"].as_u64(), Some(3));
+    assert_eq!(r3["pass"].as_bool(), Some(true));
+    assert!((r3["p_loss"].as_f64().unwrap() - 0.125).abs() < 1e-12);
+
+    let (b5, c5) = make_ret(5);
+    let b5_p = dir.path().join("ret_b5.jsonl");
+    let c5_p = dir.path().join("ret_c5.jsonl");
+    write_jsonl(&b5_p, &b5);
+    write_jsonl(&c5_p, &c5);
+    let out = Command::new(cli_bin())
+        .args(["retention", "--base"])
+        .arg(&b5_p)
+        .arg("--cand")
+        .arg(&c5_p)
+        .args(["--max-drop", "0.05", "--alpha", "0.05"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "5-of-27 must veto: {:?}", out);
+    let r5: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r5["pass"].as_bool(), Some(false));
+    assert!((r5["p_loss"].as_f64().unwrap() - 0.03125).abs() < 1e-12);
+}

@@ -53,6 +53,9 @@ pub struct ExportSummary {
     pub files_written: Vec<String>,
     /// Row counts per split.
     pub counts_by_split: BTreeMap<String, usize>,
+    /// Optional pinned evaluation cone BLAKE3 digest (populated for `durer` exports).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eval_cone_blake3: Option<String>,
 }
 
 /// Export a `VtbBundle` to `out_dir` in the requested open format.

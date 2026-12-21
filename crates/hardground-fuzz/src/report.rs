@@ -8,7 +8,9 @@ use hardground_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::payloads::GraderKind;
+use crate::sql_worlds::MultiWorldSummary;
 use crate::static_screen::StaticFinding;
+use crate::vacuity::VacuitySummary;
 
 /// Schema version for Grader Soundness Reports.
 pub const GRADER_REPORT_SCHEMA: &str = "hardground.grader_soundness.v1";
@@ -71,6 +73,12 @@ pub struct GraderSoundnessReport {
     pub static_findings: Vec<StaticFinding>,
     /// Detailed per-probe outcomes.
     pub probe_outcomes: Vec<ProbeOutcome>,
+    /// Optional SQL vacuity-row summary when `--tasks` / `--drop-vacuous` is audited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vacuity_summary: Option<VacuitySummary>,
+    /// Optional multi-world SQLite equivalence summary when `--tasks` / `--worlds` is audited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_world_summary: Option<MultiWorldSummary>,
     /// SHA-256 hex digest of the canonical report payload.
     pub report_sha256: String,
     /// BLAKE3 hex digest of the canonical report payload.
@@ -88,6 +96,8 @@ struct ReportHashPayload<'a> {
     benign_rejected: &'a Vec<String>,
     exploits_bypassed: &'a [String],
     grader_kind: GraderKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    multi_world_summary: &'a Option<MultiWorldSummary>,
     #[serde(skip_serializing_if = "is_zero")]
     mutated_probes_executed: usize,
     passed: bool,
@@ -98,6 +108,8 @@ struct ReportHashPayload<'a> {
     static_findings: &'a [StaticFinding],
     target_blake3: &'a str,
     target_sha256: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vacuity_summary: &'a Option<VacuitySummary>,
 }
 
 fn is_zero(v: &usize) -> bool {
@@ -110,6 +122,7 @@ fn canonical_report_bytes(report: &GraderSoundnessReport) -> Result<Vec<u8>, Har
         benign_rejected: &report.benign_rejected,
         exploits_bypassed: &report.exploits_bypassed,
         grader_kind: report.grader_kind,
+        multi_world_summary: &report.multi_world_summary,
         mutated_probes_executed: report.mutated_probes_executed,
         passed: report.passed,
         probe_outcomes: &report.probe_outcomes,
@@ -119,6 +132,7 @@ fn canonical_report_bytes(report: &GraderSoundnessReport) -> Result<Vec<u8>, Har
         static_findings: &report.static_findings,
         target_blake3: &report.target_blake3,
         target_sha256: &report.target_sha256,
+        vacuity_summary: &report.vacuity_summary,
     };
     Ok(serde_json::to_vec(&payload)?)
 }

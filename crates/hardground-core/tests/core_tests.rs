@@ -3,14 +3,19 @@ use std::collections::BTreeSet;
 use hardground_core::curriculum::stp::{
     RolloutRecord, StpConfig, ingest_stp_failures, parse_runner_rollouts_jsonl,
 };
-use hardground_core::export::durer::build_durer_split_manifest;
+use hardground_core::export::durer::{
+    DurerExportOptions, SEALED_EXAM_FILENAME, TEST_SLICES_FILENAME, build_durer_split_manifest,
+    claim_test_slice, export_durer_with_options, read_test_slice_ledger,
+};
 use hardground_core::{
-    AzrConfig, CurriculumRegime, DecontamConfig, ExportFormat, GatePolicy, GraderSoundnessRef,
-    GraderSpec, HardgroundError, SplitConfig, TaskDomain, TaskInput, TaskOrigin, TaskProvenance,
-    ast_fingerprint, attach_grader_soundness_ref, blake3_hex, build_vtb_bundle,
-    decontaminate_bundle, evaluate_pre_loop_gate, export_bundle, generate_signing_key,
-    load_vtb_bundle, parse_benchmark_jsonl, sha256_hex, sign_vtb_bundle, synthesize_azr_triplets,
-    verify_decontam_report, verify_gate_report, verify_vtb_bundle, verify_vtb_bundle_path,
+    AzrConfig, CurriculumRegime, DecontamConfig, EVAL_CONE_FILENAME, ExportFormat, GatePolicy,
+    GraderSoundnessRef, GraderSpec, HardgroundError, RetentionConfig, SplitConfig, TaskDomain,
+    TaskInput, TaskOrigin, TaskProvenance, alpha_from_z_loss, ast_fingerprint,
+    attach_grader_soundness_ref, blake3_hex, build_eval_cone, build_vtb_bundle,
+    decontaminate_bundle, evaluate_pre_loop_gate, evaluate_retention_jsonl, export_bundle,
+    generate_signing_key, load_vtb_bundle, parse_benchmark_jsonl, pin_eval_cone, sha256_hex,
+    sign_test_p_loss, sign_vtb_bundle, synthesize_azr_triplets, verify_decontam_report,
+    verify_eval_cone, verify_gate_report, verify_vtb_bundle, verify_vtb_bundle_path,
     write_vtb_bundle, write_vtb_bundle_sidecar,
 };
 use serde_json::json;
@@ -669,4 +674,200 @@ fn decontamination_gate_multitable_azr_and_stp_bands() {
     assert_eq!(stp_res.band_summary.mid_band_04_06, 1);
     assert_eq!(stp_res.band_summary.easy_band_06_08, 1);
     assert_eq!(stp_res.accepted_frontier_count, 3);
+}
+
+#[test]
+fn eval_cone_test_slices_sealed_exam_and_exact_retention() {
+    use std::collections::BTreeMap;
+
+    let train_pool: Vec<TaskInput> = (0..12)
+        .map(|i| make_task(i, TaskDomain::Sql, TaskOrigin::HumanGolden, true))
+        .collect();
+    let test_pool: Vec<TaskInput> = (100..106)
+        .map(|i| make_task(i, TaskDomain::Sql, TaskOrigin::HumanGolden, true))
+        .collect();
+    let cfg = SplitConfig {
+        seed: 13,
+        dev_size: 2,
+        anchor_size: 2,
+        ..SplitConfig::default()
+    };
+    let bundle =
+        build_vtb_bundle("v040-core", "text2sql", &train_pool, &test_pool, &cfg, None).unwrap();
+
+    // 1. Frozen eval_cone_blake3 is deterministic, verifiable, and rejects mismatched pin.
+    let dir = tempdir().unwrap();
+    let mut ec1 = BTreeMap::new();
+    ec1.insert("worlds".to_string(), json!(8));
+    let cone1 = build_eval_cone(&bundle, "abc123", ec1, BTreeMap::new()).unwrap();
+    let cone1_dup = build_eval_cone(
+        &bundle,
+        "abc123",
+        BTreeMap::from([("worlds".to_string(), json!(8))]),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(cone1.eval_cone_blake3, cone1_dup.eval_cone_blake3);
+    verify_eval_cone(&cone1).unwrap();
+
+    let pin_dir = dir.path().join("cone_pin");
+    assert_eq!(
+        pin_eval_cone(&pin_dir, &cone1).unwrap(),
+        cone1.eval_cone_blake3
+    );
+    assert!(pin_dir.join(EVAL_CONE_FILENAME).is_file());
+    // Same cone succeeds idempotently.
+    pin_eval_cone(&pin_dir, &cone1_dup).unwrap();
+    // Different eval_config fails closed.
+    let cone2 = build_eval_cone(
+        &bundle,
+        "abc123",
+        BTreeMap::from([("worlds".to_string(), json!(4))]),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(matches!(
+        pin_eval_cone(&pin_dir, &cone2),
+        Err(HardgroundError::IntegrityMismatch(_))
+    ));
+    // Tampered eval_cone_blake3 fails verification.
+    let mut bad_cone = cone1;
+    bad_cone.eval_cone_blake3 = "0".repeat(64);
+    assert!(verify_eval_cone(&bad_cone).is_err());
+
+    // 2. Single-use test_slices.json ledger rejects cross-owner overlap, permits same-owner resume.
+    let exp_dir = dir.path().join("durer_export");
+    let summary = export_durer_with_options(
+        &bundle,
+        &exp_dir,
+        &DurerExportOptions {
+            worlds: 8,
+            slice_owner: Some("round_1".to_string()),
+            slice_index: Some(0),
+            slice_size: Some(2),
+            ..DurerExportOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(summary.eval_cone_blake3.is_some());
+    let ledger = exp_dir.join(TEST_SLICES_FILENAME);
+    assert!(ledger.is_file());
+    assert!(exp_dir.join(EVAL_CONE_FILENAME).is_file());
+
+    // Same-owner resume on [0, 2) succeeds idempotently.
+    claim_test_slice(&ledger, "text2sql", 0, 2, "round_1").unwrap();
+    assert_eq!(read_test_slice_ledger(&ledger).unwrap().len(), 1);
+    // Disjoint slice [2, 4) for another owner succeeds.
+    claim_test_slice(&ledger, "text2sql", 1, 2, "round_2").unwrap();
+    assert_eq!(read_test_slice_ledger(&ledger).unwrap().len(), 2);
+    // Overlapping claim [1, 3) by different owner fails closed.
+    assert!(claim_test_slice(&ledger, "text2sql", 0, 3, "round_3").is_err());
+
+    // Sealed final-exam blocks non-sealed overwrite and cross-owner claim.
+    let sealed_dir = dir.path().join("sealed_export");
+    export_durer_with_options(
+        &bundle,
+        &sealed_dir,
+        &DurerExportOptions {
+            worlds: 8,
+            sealed_exam: true,
+            slice_owner: Some("launch_candidate".to_string()),
+            slice_index: Some(0),
+            slice_size: Some(6),
+            sealed_note: Some("one-shot final exam".to_string()),
+        },
+    )
+    .unwrap();
+    assert!(sealed_dir.join(SEALED_EXAM_FILENAME).is_file());
+    assert!(
+        claim_test_slice(
+            &sealed_dir.join(TEST_SLICES_FILENAME),
+            "text2sql",
+            0,
+            6,
+            "other_run"
+        )
+        .is_err()
+    );
+    // Authorized owner can resume exact sealed read.
+    claim_test_slice(
+        &sealed_dir.join(TEST_SLICES_FILENAME),
+        "text2sql",
+        0,
+        6,
+        "launch_candidate",
+    )
+    .unwrap();
+    // Non-sealed overwrite of sealed directory fails closed.
+    assert!(
+        export_durer_with_options(&bundle, &sealed_dir, &DurerExportOptions::default()).is_err()
+    );
+
+    // 3. Exact one-sided sign test retention evaluator.
+    assert!((sign_test_p_loss(0, 0) - 1.0).abs() < 1e-15);
+    assert!((sign_test_p_loss(5, 0) - 1.0).abs() < 1e-15);
+    assert!((sign_test_p_loss(0, 3) - 0.125).abs() < 1e-15);
+    assert!((sign_test_p_loss(0, 5) - 0.03125).abs() < 1e-15);
+    assert!((sign_test_p_loss(1, 3) - 0.3125).abs() < 1e-15);
+    // Large n (> 126) symmetry & sanity check.
+    let p_sym = sign_test_p_loss(70, 70);
+    assert!(
+        p_sym > 0.5 && p_sym < 0.56,
+        "unexpected symmetric p={p_sym}"
+    );
+    let p_tail = sign_test_p_loss(50, 90);
+    assert!(p_tail > 0.0 && p_tail < 1e-3, "unexpected tail p={p_tail}");
+
+    let alpha_1645 = alpha_from_z_loss(1.645).unwrap();
+    assert!((alpha_1645 - 0.04998490553912138).abs() < 1e-10);
+
+    // 3-of-27 with duplicate compare_semver rows passes under exact sign test (p = 0.125 > 0.05).
+    let base_path = dir.path().join("ret_base.jsonl");
+    let cand_path = dir.path().join("ret_cand.jsonl");
+    let mut b_lines = String::new();
+    let mut c_lines = String::new();
+    for i in 0..27 {
+        let b_ok = i < 14;
+        let c_ok = if i < 3 { false } else { b_ok };
+        b_lines.push_str(&format!(
+            "{}\n",
+            json!({"id": format!("id_{i}"), "question": format!("Q{i}"), "correct": b_ok})
+        ));
+        c_lines.push_str(&format!(
+            "{}\n",
+            json!({"id": format!("id_{i}"), "question": format!("Q{i}"), "correct": c_ok})
+        ));
+    }
+    // Duplicate Q0 twice (like compare_semver rows 7, 22, 37).
+    for dup in 0..2 {
+        b_lines.push_str(&format!(
+            "{}\n",
+            json!({"id": format!("dup_{dup}"), "question": "Q0", "correct": true})
+        ));
+        c_lines.push_str(&format!(
+            "{}\n",
+            json!({"id": format!("dup_{dup}"), "question": "Q0", "correct": false})
+        ));
+    }
+    std::fs::write(&base_path, b_lines).unwrap();
+    std::fs::write(&cand_path, c_lines).unwrap();
+
+    let rep = evaluate_retention_jsonl(
+        &base_path,
+        &cand_path,
+        &RetentionConfig {
+            max_drop: 0.05,
+            alpha: alpha_1645,
+            z_loss: Some(1.645),
+        },
+    )
+    .unwrap();
+    assert_eq!(rep.n_unique, 27);
+    assert_eq!(rep.deduped_base_dropped, 2);
+    assert_eq!(rep.deduped_cand_dropped, 2);
+    assert_eq!(rep.wins, 0);
+    assert_eq!(rep.losses, 3);
+    assert!(rep.z <= -1.645);
+    assert!((rep.p_loss - 0.125).abs() < 1e-15);
+    assert!(rep.passed);
 }
