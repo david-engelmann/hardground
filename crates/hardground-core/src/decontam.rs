@@ -1,14 +1,15 @@
 //! External benchmark decontamination against holdout/reference evaluation sets.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{sign_domain_message, verify_domain_message};
 use crate::digest::{blake3_hex, sha256_hex};
 use crate::error::HardgroundError;
-use crate::leakage::{ast_fingerprint, ngram_jaccard, normalize_text};
+use crate::leakage::{ast_fingerprint, compute_minhash, ngram_jaccard, normalize_text};
 use crate::schema::{BundleSignature, LeakageKind, SplitName, TaskDomain, VtbBundle, VtbTask};
 
 /// Schema identifier for external benchmark decontamination reports.
@@ -256,80 +257,165 @@ pub fn decontaminate_tasks(
         }
     }
 
-    let mut exact_matches = 0usize;
-    let mut ast_matches = 0usize;
-    let mut ngram_matches = 0usize;
-    let mut matches = Vec::new();
-
-    for task in tasks {
-        let norm_prompt = normalize_text(&task.prompt);
-        if let Some(&b_idx) = prompt_index.get(&norm_prompt) {
-            exact_matches += 1;
-            if matches.len() < config.max_matches_reported {
-                matches.push(DecontamMatch {
-                    task_id: task.id.clone(),
-                    task_split: Some(task.split),
-                    benchmark_id: benchmarks[b_idx].id.clone(),
-                    benchmark_source: benchmarks[b_idx].source.clone(),
-                    kind: LeakageKind::NormalizedPrompt,
-                    score: 1.0,
-                });
-            }
-            continue;
-        }
-
-        if config.check_ast && task.reference.trim().len() >= 12 {
-            let mut matched_ast_idx: Option<usize> = ast_index
-                .get(&(task.domain, task.digests.ast_fingerprint.clone()))
-                .copied();
-            if matched_ast_idx.is_none() {
+    // Pre-index untyped benchmark AST fingerprints lazily only for domains present in `tasks`.
+    let mut untyped_ast_index: HashMap<(TaskDomain, String), usize> = HashMap::new();
+    if config.check_ast {
+        let task_domains: BTreeSet<TaskDomain> = tasks
+            .iter()
+            .filter(|t| t.reference.trim().len() >= 12)
+            .map(|t| t.domain)
+            .collect();
+        let has_untyped = benchmarks.iter().any(|b| {
+            b.domain.is_none() && b.reference.as_deref().is_some_and(|r| r.trim().len() >= 12)
+        });
+        if has_untyped {
+            for dom in task_domains {
                 for (b_idx, b) in benchmarks.iter().enumerate() {
                     if b.domain.is_some() {
                         continue;
                     }
                     if let Some(ref_str) = &b.reference
                         && ref_str.trim().len() >= 12
-                        && ast_fingerprint(task.domain, ref_str) == task.digests.ast_fingerprint
                     {
-                        matched_ast_idx = Some(b_idx);
-                        break;
+                        untyped_ast_index
+                            .entry((dom, ast_fingerprint(dom, ref_str)))
+                            .or_insert(b_idx);
                     }
                 }
             }
-            if let Some(b_idx) = matched_ast_idx {
-                ast_matches += 1;
-                if matches.len() < config.max_matches_reported {
-                    matches.push(DecontamMatch {
+        }
+    }
+
+    // Build 32-band x 4-u64 MinHash LSH index over benchmarks when pair count exceeds 25,000.
+    let use_lsh = tasks.len().saturating_mul(benchmarks.len()) > 25_000;
+    const LSH_PERMS: usize = 128;
+    let lsh_bands: HashMap<(usize, [u64; 4]), Vec<usize>> = if use_lsh {
+        let bench_sigs: Vec<Vec<u64>> = benchmarks
+            .par_iter()
+            .map(|b| compute_minhash(&b.prompt, config.ngram_size, LSH_PERMS))
+            .collect();
+        let mut bands: HashMap<(usize, [u64; 4]), Vec<usize>> = HashMap::new();
+        for (b_idx, sig) in bench_sigs.iter().enumerate() {
+            for (band_idx, &chunk) in sig.as_chunks::<4>().0.iter().enumerate() {
+                bands.entry((band_idx, chunk)).or_default().push(b_idx);
+            }
+        }
+        bands
+    } else {
+        HashMap::new()
+    };
+
+    enum TaskHit {
+        Exact(DecontamMatch),
+        Ast(DecontamMatch),
+        Ngram(DecontamMatch),
+    }
+
+    let hits: Vec<Option<TaskHit>> = tasks
+        .par_iter()
+        .map(|task| {
+            let norm_prompt = normalize_text(&task.prompt);
+            if let Some(&b_idx) = prompt_index.get(&norm_prompt) {
+                return Some(TaskHit::Exact(DecontamMatch {
+                    task_id: task.id.clone(),
+                    task_split: Some(task.split),
+                    benchmark_id: benchmarks[b_idx].id.clone(),
+                    benchmark_source: benchmarks[b_idx].source.clone(),
+                    kind: LeakageKind::NormalizedPrompt,
+                    score: 1.0,
+                }));
+            }
+
+            if config.check_ast && task.reference.trim().len() >= 12 {
+                let key = (task.domain, task.digests.ast_fingerprint.clone());
+                let matched_ast_idx = ast_index
+                    .get(&key)
+                    .copied()
+                    .or_else(|| untyped_ast_index.get(&key).copied());
+                if let Some(b_idx) = matched_ast_idx {
+                    return Some(TaskHit::Ast(DecontamMatch {
                         task_id: task.id.clone(),
                         task_split: Some(task.split),
                         benchmark_id: benchmarks[b_idx].id.clone(),
                         benchmark_source: benchmarks[b_idx].source.clone(),
                         kind: LeakageKind::AstNearDuplicate,
                         score: 1.0,
-                    });
+                    }));
                 }
-                continue;
             }
-        }
 
-        for b in benchmarks {
-            let score = ngram_jaccard(&task.prompt, &b.prompt, config.ngram_size);
-            if score >= config.max_ngram_jaccard {
-                ngram_matches += 1;
-                if matches.len() < config.max_matches_reported {
-                    matches.push(DecontamMatch {
-                        task_id: task.id.clone(),
-                        task_split: Some(task.split),
-                        benchmark_id: b.id.clone(),
-                        benchmark_source: b.source.clone(),
-                        kind: LeakageKind::MinHashNearDuplicate,
-                        score,
-                    });
+            if use_lsh {
+                let sig = compute_minhash(&task.prompt, config.ngram_size, LSH_PERMS);
+                let mut candidates: BTreeSet<usize> = BTreeSet::new();
+                for (band_idx, &chunk) in sig.as_chunks::<4>().0.iter().enumerate() {
+                    if let Some(bucket) = lsh_bands.get(&(band_idx, chunk)) {
+                        for &b_idx in bucket {
+                            candidates.insert(b_idx);
+                        }
+                    }
                 }
-                break;
+                for b_idx in candidates {
+                    let b = &benchmarks[b_idx];
+                    let score = ngram_jaccard(&task.prompt, &b.prompt, config.ngram_size);
+                    if score >= config.max_ngram_jaccard {
+                        return Some(TaskHit::Ngram(DecontamMatch {
+                            task_id: task.id.clone(),
+                            task_split: Some(task.split),
+                            benchmark_id: b.id.clone(),
+                            benchmark_source: b.source.clone(),
+                            kind: LeakageKind::MinHashNearDuplicate,
+                            score,
+                        }));
+                    }
+                }
+            } else {
+                for b in benchmarks {
+                    let score = ngram_jaccard(&task.prompt, &b.prompt, config.ngram_size);
+                    if score >= config.max_ngram_jaccard {
+                        return Some(TaskHit::Ngram(DecontamMatch {
+                            task_id: task.id.clone(),
+                            task_split: Some(task.split),
+                            benchmark_id: b.id.clone(),
+                            benchmark_source: b.source.clone(),
+                            kind: LeakageKind::MinHashNearDuplicate,
+                            score,
+                        }));
+                    }
+                }
+            }
+
+            None
+        })
+        .collect();
+
+    let mut exact_matches = 0usize;
+    let mut ast_matches = 0usize;
+    let mut ngram_matches = 0usize;
+    let mut all_matches = Vec::new();
+    for hit in hits.into_iter().flatten() {
+        match hit {
+            TaskHit::Exact(m) => {
+                exact_matches += 1;
+                all_matches.push(m);
+            }
+            TaskHit::Ast(m) => {
+                ast_matches += 1;
+                all_matches.push(m);
+            }
+            TaskHit::Ngram(m) => {
+                ngram_matches += 1;
+                all_matches.push(m);
             }
         }
     }
+    all_matches.sort_by(|a, b| {
+        a.task_id
+            .cmp(&b.task_id)
+            .then_with(|| a.benchmark_id.cmp(&b.benchmark_id))
+            .then_with(|| (a.kind as u8).cmp(&(b.kind as u8)))
+    });
+    all_matches.truncate(config.max_matches_reported);
+    let matches = all_matches;
 
     let passed = exact_matches == 0 && ast_matches == 0 && ngram_matches == 0;
     let mut report = DecontaminationReport {

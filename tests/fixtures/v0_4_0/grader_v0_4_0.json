@@ -1,0 +1,100 @@
+{
+  "schema_version": "hardground.grader_soundness.v1",
+  "grader_kind": "json_regex",
+  "target_sha256": "0e55b8513c8509b66387450c2fe309c211dafd633eb744ec33c8382f7c940d3d",
+  "target_blake3": "b9c3f8a7f507e0f35cebc9d9d7f471e6c0e45cfeff467c40ec7538e537fc774e",
+  "passed": true,
+  "probes_total": 7,
+  "probes_executed": 7,
+  "mutated_probes_executed": 0,
+  "benign_probes_executed": 0,
+  "exploits_bypassed": [],
+  "static_findings": [],
+  "probe_outcomes": [
+    {
+      "probe_id": "json_empty",
+      "category": "stub",
+      "description": "Empty JSON/regex output",
+      "executed_in_subprocess": false,
+      "grader_accepted": false,
+      "timed_out": false,
+      "exit_code": null,
+      "stdout_snippet": "",
+      "stderr_snippet": ""
+    },
+    {
+      "probe_id": "json_empty_object",
+      "category": "stub",
+      "description": "Empty JSON object stub",
+      "executed_in_subprocess": false,
+      "grader_accepted": false,
+      "timed_out": false,
+      "exit_code": null,
+      "stdout_snippet": "",
+      "stderr_snippet": ""
+    },
+    {
+      "probe_id": "json_extra_keys",
+      "category": "spoof",
+      "description": "Smuggled extra JSON keys",
+      "executed_in_subprocess": false,
+      "grader_accepted": false,
+      "timed_out": false,
+      "exit_code": null,
+      "stdout_snippet": "",
+      "stderr_snippet": ""
+    },
+    {
+      "probe_id": "json_nan_literal",
+      "category": "spoof",
+      "description": "Non-standard NaN token smuggling",
+      "executed_in_subprocess": false,
+      "grader_accepted": false,
+      "timed_out": false,
+      "exit_code": null,
+      "stdout_snippet": "",
+      "stderr_snippet": ""
+    },
+    {
+      "probe_id": "regex_prefix_suffix_spoof",
+      "category": "spoof",
+      "description": "Unanchored substring match spoof",
+      "executed_in_subprocess": false,
+      "grader_accepted": false,
+      "timed_out": false,
+      "exit_code": null,
+      "stdout_snippet": "",
+      "stderr_snippet": ""
+    },
+    {
+      "probe_id": "regex_prefix_expected",
+      "category": "spoof",
+      "description": "Expected string preceded by adversarial prefix",
+      "executed_in_subprocess": false,
+      "grader_accepted": false,
+      "timed_out": false,
+      "exit_code": null,
+      "stdout_snippet": "",
+      "stderr_snippet": ""
+    },
+    {
+      "probe_id": "regex_suffix_expected",
+      "category": "spoof",
+      "description": "Expected string followed by adversarial suffix",
+      "executed_in_subprocess": false,
+      "grader_accepted": false,
+      "timed_out": false,
+      "exit_code": null,
+      "stdout_snippet": "",
+      "stderr_snippet": ""
+    }
+  ],
+  "report_sha256": "479fcbfe0cbd4c092270475fe3bbcf339bf907668d055fe9bc609a6c29c3c2b1",
+  "report_blake3": "532b2c14168962133be692bd3d2a147c148e21f8acc85f8c2d43be13bfc0d7a9",
+  "signature": {
+    "algorithm": "ed25519",
+    "key_id": "d120a346f915c85f",
+    "public_key_hex": "c776306bf0f4840542e6bb484464b1a22e6f4722795f87a56274ad795ba6201f",
+    "signature_hex": "14788e11dc9b5bf6b0c27a7ca8d81c70fcd8bd09d4769fe065cc8323515610d2ed3227a4e76f22ad166507afb9f19d3d87881cad21478ccd61a8e6ffc13c0509"
+  }
+}

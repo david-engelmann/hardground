@@ -9,18 +9,24 @@ use hardground_core::curriculum::stp::{
     StpConfig, ingest_stp_failures, parse_runner_rollouts_jsonl,
 };
 use hardground_core::{
-    AzrConfig, DEFAULT_ALPHA, DEFAULT_MAX_DROP, DecontamConfig, DurerExportOptions, ExportFormat,
-    GatePolicy, HardgroundError, RetentionConfig, SplitConfig, TaskDomain, TaskInput,
-    alpha_from_z_loss, build_vtb_bundle, check_bundle_leakage, decontaminate_bundle,
-    evaluate_pre_loop_gate, evaluate_retention_jsonl, export_bundle, export_durer_with_options,
-    generate_signing_key, load_vtb_bundle_resolved, parse_benchmark_jsonl, read_public_key_file,
-    read_secret_key_file, sign_vtb_bundle, synthesize_azr_triplets, verify_vtb_bundle_path,
-    write_public_key_file, write_secret_key_file, write_vtb_bundle, write_vtb_bundle_sidecar,
+    AzrConfig, DEFAULT_ALPHA, DEFAULT_EVALUE_ALPHA, DEFAULT_KL_BUDGET, DEFAULT_MAX_DROP,
+    DEFAULT_MIN_PROMOTION_N, DecontamConfig, DsseEnvelope, DurerExportOptions, EvalCone,
+    ExportFormat, GatePolicy, HardgroundError, ImportPreset, PromotionConfig, ReferenceQuarantine,
+    RetentionConfig, SplitConfig, TaskDomain, TaskInput, alpha_from_z_loss,
+    build_reference_quarantine, build_vtb_bundle, check_bundle_leakage, claim_test_slice,
+    create_dsse_attestation, decontaminate_bundle, evaluate_pre_loop_gate,
+    evaluate_promotion_jsonl, evaluate_retention_battery, evaluate_retention_jsonl, export_bundle,
+    export_durer_with_options, filter_quarantined_tasks, generate_signing_key, import_preset_jsonl,
+    load_reference_quarantine, load_vtb_bundle_resolved, parse_benchmark_jsonl,
+    read_public_key_file, read_secret_key_file, read_test_slice_ledger, sign_vtb_bundle,
+    synthesize_azr_triplets, verify_dsse_attestation, verify_eval_cone,
+    verify_reference_quarantine, verify_vtb_bundle_path, write_public_key_file,
+    write_secret_key_file, write_vtb_bundle, write_vtb_bundle_sidecar,
 };
 use hardground_fuzz::{
     AuditOptions, DEFAULT_SQL_WORLDS, GraderKind, GraderTarget, MutationConfig, PassMode,
     ResourceLimits, audit_grader_full, cases_from_tasks, check_sql_worlds_sqlite,
-    filter_vacuous_sql_tasks, finalize_report, is_sqlite_python_available,
+    detect_vacuous_sql_tasks, filter_vacuous_sql_tasks, finalize_report, is_sqlite_available,
 };
 
 #[derive(Parser)]
@@ -69,6 +75,10 @@ enum Commands {
         sidecar: bool,
         #[arg(long, default_value_t = false)]
         drop_vacuous: bool,
+        #[arg(long)]
+        quarantine: Option<PathBuf>,
+        #[arg(long)]
+        quarantine_pub_key: Option<PathBuf>,
         #[arg(long)]
         out: PathBuf,
     },
@@ -229,9 +239,11 @@ enum Commands {
     /// Evaluate paired retention between baseline and candidate JSONL via an exact one-sided sign test.
     Retention {
         #[arg(long)]
-        base: PathBuf,
+        base: Option<PathBuf>,
         #[arg(long)]
-        cand: PathBuf,
+        cand: Option<PathBuf>,
+        #[arg(long = "pair")]
+        pairs: Vec<String>,
         #[arg(long, default_value_t = DEFAULT_MAX_DROP)]
         max_drop: f64,
         #[arg(long)]
@@ -240,6 +252,160 @@ enum Commands {
         z_loss: Option<f64>,
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Claim a single-use test slice in a Durer-compatible test_slices.json ledger.
+    ClaimSlice {
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        slice_index: usize,
+        #[arg(long)]
+        slice_size: usize,
+        #[arg(long)]
+        owner: String,
+    },
+    /// List recorded claims inside a test_slices.json ledger.
+    ListSlices {
+        #[arg(long)]
+        ledger: PathBuf,
+    },
+    /// Verify the BLAKE3 digest and schema of a frozen eval_cone.json file.
+    VerifyCone {
+        #[arg(long)]
+        cone: PathBuf,
+    },
+    /// Detect vacuous SQL rows in a task JSONL file using pure checks and bundled SQLite.
+    CheckVacuity {
+        #[arg(long)]
+        tasks: PathBuf,
+        #[arg(long, default_value_t = false)]
+        no_sqlite: bool,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Verify SQL tasks stay equivalent across randomized SQLite worlds.
+    CheckWorlds {
+        #[arg(long)]
+        tasks: PathBuf,
+        #[arg(long, default_value_t = DEFAULT_SQL_WORLDS)]
+        worlds: usize,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Build, verify, or apply a signed content-addressed reference quarantine manifest.
+    Quarantine {
+        #[command(subcommand)]
+        action: QuarantineAction,
+    },
+    /// Evaluate paired promotion gate (z-score, exact McNemar, anytime-valid e-value, KL/TV, retention).
+    Promote {
+        #[arg(long)]
+        base: PathBuf,
+        #[arg(long)]
+        cand: PathBuf,
+        #[arg(long, default_value_t = DEFAULT_MIN_PROMOTION_N)]
+        min_n: usize,
+        #[arg(long, default_value_t = 2.0)]
+        z_threshold: f64,
+        #[arg(long, default_value_t = false)]
+        require_evalue: bool,
+        #[arg(long, default_value_t = DEFAULT_EVALUE_ALPHA)]
+        evalue_alpha: f64,
+        #[arg(long)]
+        anchor_kl: Option<f64>,
+        #[arg(long, default_value_t = DEFAULT_KL_BUDGET)]
+        kl_budget: f64,
+        #[arg(long)]
+        total_variation: Option<f64>,
+        #[arg(long)]
+        tv_cap: Option<f64>,
+        #[arg(long = "retention-pair")]
+        retention_pairs: Vec<String>,
+        #[arg(long, default_value_t = DEFAULT_MAX_DROP)]
+        retention_max_drop: f64,
+        #[arg(long, default_value_t = DEFAULT_ALPHA)]
+        retention_alpha: f64,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Create an Ed25519-signed DSSE in-toto attestation envelope binding bundle and gate receipts.
+    Attest {
+        #[arg(long)]
+        bundle: PathBuf,
+        #[arg(long)]
+        gate_report: PathBuf,
+        #[arg(long)]
+        eval_cone: Option<PathBuf>,
+        #[arg(long)]
+        quarantine: Option<PathBuf>,
+        #[arg(long)]
+        signing_key: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Verify an Ed25519-signed DSSE in-toto attestation envelope against a public key.
+    VerifyAttestation {
+        #[arg(long)]
+        envelope: PathBuf,
+        #[arg(long)]
+        public_key: PathBuf,
+    },
+    /// Convert a public dataset JSONL preset (text2sql, gsm8k, mbpp, humaneval, spider) to TaskInput JSONL.
+    Import {
+        #[arg(long)]
+        preset: String,
+        #[arg(long = "in")]
+        input: PathBuf,
+        #[arg(long)]
+        source_uri: String,
+        #[arg(long, default_value = "unknown")]
+        license: String,
+        #[arg(long, default_value_t = false)]
+        human_verified: bool,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Print a concise JSON summary of a VTB v1 bundle (splits, provenance, digests, leakage, signature).
+    Inspect {
+        #[arg(long)]
+        bundle: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum QuarantineAction {
+    /// Build and optionally sign a ReferenceQuarantine manifest from a key list file (one key per line).
+    Build {
+        #[arg(long)]
+        task_suite: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        keys: PathBuf,
+        #[arg(long)]
+        signing_key: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Verify digests, counts, and optional Ed25519 signature of a quarantine manifest.
+    Verify {
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long)]
+        public_key: Option<PathBuf>,
+    },
+    /// Filter quarantined tasks out of a TaskInput JSONL file.
+    Filter {
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long)]
+        public_key: Option<PathBuf>,
+        #[arg(long = "in")]
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
     },
 }
 
@@ -287,6 +453,33 @@ fn write_jsonl<T: serde::Serialize>(items: &[T], path: &Path) -> Result<(), Hard
         buf.push('\n');
     }
     fs::write(path, buf.as_bytes())?;
+    Ok(())
+}
+
+fn parse_pair_spec(spec: &str) -> Result<(String, PathBuf, PathBuf), HardgroundError> {
+    let parts: Vec<&str> = spec.splitn(3, ':').collect();
+    if parts.len() != 3 || parts[0].trim().is_empty() || parts[1].is_empty() || parts[2].is_empty()
+    {
+        return Err(HardgroundError::InvalidInput(format!(
+            "invalid pair specification '{spec}'; expected <task>:<base_jsonl>:<cand_jsonl>"
+        )));
+    }
+    Ok((
+        parts[0].trim().to_string(),
+        PathBuf::from(parts[1]),
+        PathBuf::from(parts[2]),
+    ))
+}
+
+fn write_json_file<T: serde::Serialize>(val: &T, path: &Path) -> Result<(), HardgroundError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let mut body = serde_json::to_string_pretty(val)?;
+    body.push('\n');
+    fs::write(path, body.as_bytes())?;
     Ok(())
 }
 
@@ -338,6 +531,8 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             signing_key,
             sidecar,
             drop_vacuous,
+            quarantine,
+            quarantine_pub_key,
             out,
         } => {
             let mut train_pool: Vec<TaskInput> = read_jsonl(&train)?;
@@ -345,11 +540,26 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             let mut vacuous_dropped_train = 0usize;
             let mut vacuous_dropped_test = 0usize;
             if drop_vacuous {
-                let use_sqlite = is_sqlite_python_available();
+                let use_sqlite = is_sqlite_available();
                 let (clean_train, tr_report) = filter_vacuous_sql_tasks(&train_pool, use_sqlite)?;
                 let (clean_test, te_report) = filter_vacuous_sql_tasks(&test_pool, use_sqlite)?;
                 vacuous_dropped_train = tr_report.vacuous_count;
                 vacuous_dropped_test = te_report.vacuous_count;
+                train_pool = clean_train;
+                test_pool = clean_test;
+            }
+            let mut quarantined_dropped_train = 0usize;
+            let mut quarantined_dropped_test = 0usize;
+            if let Some(q_path) = quarantine {
+                let expected_vk = match quarantine_pub_key {
+                    Some(p) => Some(read_public_key_file(&p)?),
+                    None => None,
+                };
+                let q = load_reference_quarantine(&q_path, expected_vk.as_ref())?;
+                let (clean_train, dt) = filter_quarantined_tasks(&train_pool, &q);
+                let (clean_test, dte) = filter_quarantined_tasks(&test_pool, &q);
+                quarantined_dropped_train = dt;
+                quarantined_dropped_test = dte;
                 train_pool = clean_train;
                 test_pool = clean_test;
             }
@@ -389,6 +599,12 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                 summary["vacuous_dropped"] = serde_json::json!({
                     "train": vacuous_dropped_train,
                     "test": vacuous_dropped_test,
+                });
+            }
+            if quarantined_dropped_train > 0 || quarantined_dropped_test > 0 {
+                summary["quarantined_dropped"] = serde_json::json!({
+                    "train": quarantined_dropped_train,
+                    "test": quarantined_dropped_test,
                 });
             }
             println!("{}", serde_json::to_string(&summary)?);
@@ -498,7 +714,7 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             if let Some(tasks_path) = tasks {
                 let mut task_rows: Vec<TaskInput> = read_jsonl(&tasks_path)?;
                 if drop_vacuous {
-                    let use_sqlite = is_sqlite_python_available();
+                    let use_sqlite = is_sqlite_available();
                     let (clean, vac_report) = filter_vacuous_sql_tasks(&task_rows, use_sqlite)?;
                     report.vacuity_summary = Some(vac_report.to_summary());
                     task_rows = clean;
@@ -815,6 +1031,7 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
         Commands::Retention {
             base,
             cand,
+            pairs,
             max_drop,
             alpha,
             z_loss,
@@ -836,15 +1053,42 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                 alpha: effective_alpha,
                 z_loss,
             };
-            let report = evaluate_retention_jsonl(&base, &cand, &cfg)?;
-            let pretty = format!("{}\n", serde_json::to_string_pretty(&report)?);
-            if let Some(out_path) = out {
-                if let Some(parent) = out_path.parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    fs::create_dir_all(parent)?;
+            if !pairs.is_empty() {
+                if base.is_some() || cand.is_some() {
+                    return Err(HardgroundError::InvalidInput(
+                        "specify either --pair entries or --base/--cand, not both".to_string(),
+                    ));
                 }
-                fs::write(&out_path, pretty.as_bytes())?;
+                let parsed: Vec<(String, PathBuf, PathBuf)> = pairs
+                    .iter()
+                    .map(|p| parse_pair_spec(p))
+                    .collect::<Result<_, _>>()?;
+                let report = evaluate_retention_battery(&parsed, &cfg)?;
+                if let Some(out_path) = out {
+                    write_json_file(&report, &out_path)?;
+                }
+                println!("{}", serde_json::to_string(&report)?);
+                return if report.passed {
+                    Ok(ExitCode::SUCCESS)
+                } else {
+                    Ok(ExitCode::from(2))
+                };
+            }
+            let base_path = base.ok_or_else(|| {
+                HardgroundError::InvalidInput(
+                    "specify --base and --cand (or repeatable --pair <task>:<base>:<cand>)"
+                        .to_string(),
+                )
+            })?;
+            let cand_path = cand.ok_or_else(|| {
+                HardgroundError::InvalidInput(
+                    "specify --base and --cand (or repeatable --pair <task>:<base>:<cand>)"
+                        .to_string(),
+                )
+            })?;
+            let report = evaluate_retention_jsonl(&base_path, &cand_path, &cfg)?;
+            if let Some(out_path) = out {
+                write_json_file(&report, &out_path)?;
             }
             println!("{}", serde_json::to_string(&report)?);
             if report.passed {
@@ -852,6 +1096,342 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             } else {
                 Ok(ExitCode::from(2))
             }
+        }
+        Commands::ClaimSlice {
+            ledger,
+            task,
+            slice_index,
+            slice_size,
+            owner,
+        } => {
+            let claim = claim_test_slice(&ledger, &task, slice_index, slice_size, &owner)?;
+            println!("{}", serde_json::to_string(&claim)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::ListSlices { ledger } => {
+            let claims = read_test_slice_ledger(&ledger)?;
+            println!("{}", serde_json::to_string(&claims)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::VerifyCone { cone } => {
+            if !cone.is_file() {
+                return Err(HardgroundError::NotFound(format!(
+                    "eval cone file not found: {}",
+                    cone.display()
+                )));
+            }
+            let raw = fs::read_to_string(&cone)?;
+            let parsed: EvalCone = serde_json::from_str(&raw)?;
+            verify_eval_cone(&parsed)?;
+            println!(
+                "{}",
+                serde_json::to_string(&serde_json::json!({
+                    "status": "verified",
+                    "task": parsed.task,
+                    "eval_cone_blake3": parsed.eval_cone_blake3,
+                }))?
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::CheckVacuity {
+            tasks,
+            no_sqlite,
+            out,
+        } => {
+            let rows: Vec<TaskInput> = read_jsonl(&tasks)?;
+            let report = detect_vacuous_sql_tasks(&rows, !no_sqlite)?;
+            if let Some(out_path) = out {
+                write_json_file(&report, &out_path)?;
+            }
+            println!("{}", serde_json::to_string(&report)?);
+            if report.vacuous_count == 0 {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
+        Commands::CheckWorlds { tasks, worlds, out } => {
+            let rows: Vec<TaskInput> = read_jsonl(&tasks)?;
+            let cases = cases_from_tasks(&rows);
+            let report = check_sql_worlds_sqlite(&cases, worlds)?;
+            if let Some(out_path) = out {
+                write_json_file(&report, &out_path)?;
+            }
+            println!("{}", serde_json::to_string(&report)?);
+            if report.passed {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
+        Commands::Quarantine { action } => match action {
+            QuarantineAction::Build {
+                task_suite,
+                reason,
+                keys,
+                signing_key,
+                out,
+            } => {
+                if !keys.is_file() {
+                    return Err(HardgroundError::NotFound(format!(
+                        "quarantine keys file not found: {}",
+                        keys.display()
+                    )));
+                }
+                let raw_keys: Vec<String> = fs::read_to_string(&keys)?
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.starts_with('#'))
+                    .map(ToOwned::to_owned)
+                    .collect();
+                let sk = match signing_key {
+                    Some(p) => Some(read_secret_key_file(&p)?),
+                    None => None,
+                };
+                let manifest =
+                    build_reference_quarantine(&task_suite, &reason, &raw_keys, sk.as_ref())?;
+                write_json_file(&manifest, &out)?;
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({
+                        "status": "ok",
+                        "task_suite": manifest.task_suite,
+                        "rejected_count": manifest.rejected_count,
+                        "quarantine_sha256": manifest.quarantine_sha256,
+                        "out": out,
+                    }))?
+                );
+                Ok(ExitCode::SUCCESS)
+            }
+            QuarantineAction::Verify {
+                manifest,
+                public_key,
+            } => {
+                let vk = match public_key {
+                    Some(p) => Some(read_public_key_file(&p)?),
+                    None => None,
+                };
+                let q = load_reference_quarantine(&manifest, vk.as_ref())?;
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({
+                        "status": "verified",
+                        "task_suite": q.task_suite,
+                        "rejected_count": q.rejected_count,
+                        "signed": q.signature.is_some(),
+                    }))?
+                );
+                Ok(ExitCode::SUCCESS)
+            }
+            QuarantineAction::Filter {
+                manifest,
+                public_key,
+                input,
+                out,
+            } => {
+                let vk = match public_key {
+                    Some(p) => Some(read_public_key_file(&p)?),
+                    None => None,
+                };
+                let q = load_reference_quarantine(&manifest, vk.as_ref())?;
+                let rows: Vec<TaskInput> = read_jsonl(&input)?;
+                let (kept, dropped) = filter_quarantined_tasks(&rows, &q);
+                write_jsonl(&kept, &out)?;
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({
+                        "status": "ok",
+                        "kept": kept.len(),
+                        "dropped": dropped,
+                        "out": out,
+                    }))?
+                );
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+        Commands::Promote {
+            base,
+            cand,
+            min_n,
+            z_threshold,
+            require_evalue,
+            evalue_alpha,
+            anchor_kl,
+            kl_budget,
+            total_variation,
+            tv_cap,
+            retention_pairs,
+            retention_max_drop,
+            retention_alpha,
+            out,
+        } => {
+            let retention = if retention_pairs.is_empty() {
+                None
+            } else {
+                let parsed: Vec<(String, PathBuf, PathBuf)> = retention_pairs
+                    .iter()
+                    .map(|p| parse_pair_spec(p))
+                    .collect::<Result<_, _>>()?;
+                let r_cfg = RetentionConfig {
+                    max_drop: retention_max_drop,
+                    alpha: retention_alpha,
+                    z_loss: None,
+                };
+                Some(evaluate_retention_battery(&parsed, &r_cfg)?)
+            };
+            let cfg = PromotionConfig {
+                min_n,
+                z_threshold,
+                require_evalue,
+                evalue_alpha,
+                anchor_kl,
+                kl_budget: Some(kl_budget),
+                total_variation,
+                tv_cap,
+            };
+            let report = evaluate_promotion_jsonl(&base, &cand, &cfg, retention.as_ref())?;
+            if let Some(out_path) = out {
+                write_json_file(&report, &out_path)?;
+            }
+            println!("{}", serde_json::to_string(&report)?);
+            if report.promote {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
+        Commands::Attest {
+            bundle,
+            gate_report,
+            eval_cone,
+            quarantine,
+            signing_key,
+            out,
+        } => {
+            let loaded = load_vtb_bundle_resolved(&bundle)?;
+            if !gate_report.is_file() {
+                return Err(HardgroundError::NotFound(format!(
+                    "gate report not found: {}",
+                    gate_report.display()
+                )));
+            }
+            let gate_raw = fs::read_to_string(&gate_report)?;
+            let gate_parsed = serde_json::from_str(&gate_raw)?;
+            let cone_parsed: Option<EvalCone> = match eval_cone {
+                Some(p) => {
+                    let txt = fs::read_to_string(&p)?;
+                    let c: EvalCone = serde_json::from_str(&txt)?;
+                    verify_eval_cone(&c)?;
+                    Some(c)
+                }
+                None => None,
+            };
+            let q_parsed: Option<ReferenceQuarantine> = match quarantine {
+                Some(p) => {
+                    let txt = fs::read_to_string(&p)?;
+                    let q: ReferenceQuarantine = serde_json::from_str(&txt)?;
+                    verify_reference_quarantine(&q, None)?;
+                    Some(q)
+                }
+                None => None,
+            };
+            let sk = read_secret_key_file(&signing_key)?;
+            let env = create_dsse_attestation(
+                &loaded,
+                &gate_parsed,
+                cone_parsed.as_ref(),
+                q_parsed.as_ref(),
+                &sk,
+            )?;
+            write_json_file(&env, &out)?;
+            println!(
+                "{}",
+                serde_json::to_string(&serde_json::json!({
+                    "status": "ok",
+                    "payloadType": env.payload_type,
+                    "signatures": env.signatures.len(),
+                    "out": out,
+                }))?
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::VerifyAttestation {
+            envelope,
+            public_key,
+        } => {
+            if !envelope.is_file() {
+                return Err(HardgroundError::NotFound(format!(
+                    "DSSE envelope not found: {}",
+                    envelope.display()
+                )));
+            }
+            let raw = fs::read_to_string(&envelope)?;
+            let env: DsseEnvelope = serde_json::from_str(&raw)?;
+            let vk = read_public_key_file(&public_key)?;
+            let stmt = verify_dsse_attestation(&env, &vk)?;
+            println!(
+                "{}",
+                serde_json::to_string(&serde_json::json!({
+                    "status": "verified",
+                    "predicateType": stmt.predicate_type,
+                    "subjects": stmt.subject.len(),
+                }))?
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Import {
+            preset,
+            input,
+            source_uri,
+            license,
+            human_verified,
+            out,
+        } => {
+            if !input.is_file() {
+                return Err(HardgroundError::NotFound(format!(
+                    "input JSONL not found: {}",
+                    input.display()
+                )));
+            }
+            let parsed_preset = ImportPreset::parse(&preset)?;
+            let raw = fs::read_to_string(&input)?;
+            let rows =
+                import_preset_jsonl(parsed_preset, &raw, &source_uri, &license, human_verified)?;
+            write_jsonl(&rows, &out)?;
+            println!(
+                "{}",
+                serde_json::to_string(&serde_json::json!({
+                    "status": "ok",
+                    "preset": parsed_preset.as_str(),
+                    "imported": rows.len(),
+                    "out": out,
+                }))?
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Inspect { bundle } => {
+            let loaded = load_vtb_bundle_resolved(&bundle)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "schema_version": loaded.schema_version,
+                    "bundle_id": loaded.bundle_id,
+                    "task_suite": loaded.task_suite,
+                    "total_tasks": loaded.provenance_summary.total_tasks,
+                    "human_golden_count": loaded.provenance_summary.human_golden_count,
+                    "human_golden_ratio": loaded.provenance_summary.human_golden_ratio,
+                    "counts_by_split": loaded.provenance_summary.counts_by_split,
+                    "counts_by_origin": loaded.provenance_summary.counts_by_origin,
+                    "leakage_passed": loaded.leakage_report.passed,
+                    "observed_max_jaccard": loaded.leakage_report.observed_max_jaccard,
+                    "manifest_sha256": loaded.integrity.manifest_sha256,
+                    "manifest_blake3": loaded.integrity.manifest_blake3,
+                    "tasks_merkle_blake3": loaded.integrity.tasks_merkle_blake3,
+                    "signed": loaded.signature.is_some(),
+                    "has_grader_soundness_ref": loaded.grader_soundness_ref.is_some(),
+                }))?
+            );
+            Ok(ExitCode::SUCCESS)
         }
     }
 }

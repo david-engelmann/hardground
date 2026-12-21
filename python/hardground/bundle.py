@@ -24,9 +24,12 @@ def build_bundle(
     config: dict[str, Any] | None = None,
     signing_key_hex: str | None = None,
     drop_vacuous: bool = False,
+    quarantine: dict[str, Any] | None = None,
+    quarantine_public_key_hex: str | None = None,
 ) -> dict[str, Any]:
     """Build and optionally Ed25519-sign a deterministic, leak-free VTB v1 bundle."""
     cfg_json = json.dumps(config) if config is not None else None
+    q_json = json.dumps(quarantine) if quarantine is not None else None
     raw = _native.build_bundle_json(
         bundle_id,
         task_suite,
@@ -35,6 +38,8 @@ def build_bundle(
         cfg_json,
         signing_key_hex,
         drop_vacuous,
+        q_json,
+        quarantine_public_key_hex,
     )
     return dict(json.loads(raw))
 

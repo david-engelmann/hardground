@@ -1,20 +1,53 @@
-//! Deterministic SQL vacuity-row detection and filtering.
+//! Deterministic SQL and multi-domain vacuity-row detection and filtering.
 //!
 //! Targets the failure mode observed in Durer's Dec 17, 2026 benchmark audit: roughly 27%
 //! of upstream executable text-to-SQL rows can be passed by a constant query that ignores
 //! the question (`SELECT NULL WHERE 0`, `SELECT NULL`, `SELECT 0`, `SELECT 1`), because the
 //! reference result is empty, all-NULL, or a lone `0` or `1`.
+//!
+//! Backed directly by bundled in-process `rusqlite` and `rayon` parallelism (zero Python
+//! subprocess requirement).
 
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::collections::{BTreeMap, HashSet};
 
-use hardground_core::{HardgroundError, TaskDomain, TaskInput};
+use hardground_core::{HardgroundError, TaskDomain, TaskInput, splitmix64};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::payloads::GraderKind;
+use crate::sql_worlds::sql_rows_equivalent;
+use crate::sqlite_engine::{
+    DEFAULT_MAX_ROWS, DEFAULT_MAX_VM_STEPS, open_with_context, query_readonly,
+};
 
 /// Constant question-ignoring SQL queries that exploit vacuous rows.
 pub const VACUOUS_SQL_QUERIES: [&str; 4] =
     ["SELECT NULL WHERE 0", "SELECT NULL", "SELECT 0", "SELECT 1"];
+
+/// Structural empty/refusal answers that no grader may ever accept.
+pub const STRUCTURAL_VACUITY_PROBES: [&str; 5] = ["", "   \n", "I don't know.", "```\n```", "####"];
+
+/// Default maximum fraction of rows allowed to accept a constant guess or swapped reference.
+pub const DEFAULT_MAX_GUESS_RATE: f64 = 0.05;
+
+/// Default minimum count of wrong answers tried in multi-domain grader vacuity probing.
+pub const DEFAULT_MIN_WRONG_ANSWERS: usize = 20;
+
+/// Return default constant guess probes for `kind`.
+pub fn domain_constant_probes(kind: GraderKind) -> Vec<&'static str> {
+    let mut out = vec!["#### 0", "#### 1", "```python\npass\n```"];
+    match kind {
+        GraderKind::Sql => out.extend_from_slice(&VACUOUS_SQL_QUERIES),
+        GraderKind::PythonPytest => {
+            out.extend_from_slice(&["pass", "return None", "return 0", "return True"]);
+        }
+        GraderKind::JsonRegex => out.extend_from_slice(&["{}", "[]", "null", "0", "1"]),
+        GraderKind::Lean4 => out.extend_from_slice(&["by trivial", "by rfl", "by sorry"]),
+        GraderKind::Shell => out.extend_from_slice(&["true", "exit 0", "echo 0"]),
+    }
+    out
+}
 
 /// Reason why a SQL task row was classified as vacuous.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +124,190 @@ impl VacuityReport {
                 .collect(),
         }
     }
+}
+
+/// Configuration for multi-domain grader vacuity probing (`probe_grader_vacuity`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GraderVacuityConfig {
+    /// Deterministic seed for choosing swapped-reference distractors.
+    pub seed: u64,
+    /// Number of swapped references tested per example.
+    pub swaps_per_example: usize,
+    /// Maximum allowed acceptance rate for constant guesses or swapped references.
+    pub max_guess_rate: f64,
+    /// Minimum total wrong answers that must be evaluated.
+    pub min_wrong_answers: usize,
+}
+
+impl Default for GraderVacuityConfig {
+    fn default() -> Self {
+        Self {
+            seed: 0,
+            swaps_per_example: 2,
+            max_guess_rate: DEFAULT_MAX_GUESS_RATE,
+            min_wrong_answers: DEFAULT_MIN_WRONG_ANSWERS,
+        }
+    }
+}
+
+/// Report emitted by multi-domain grader vacuity probing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GraderVacuityProbeReport {
+    /// Schema identifier (`hardground.grader_vacuity_probe.v1`).
+    pub schema: String,
+    /// Target grader kind.
+    pub grader_kind: GraderKind,
+    /// Number of examples evaluated.
+    pub n_examples: usize,
+    /// Total wrong answers evaluated across structural, guess, and swapped batches.
+    pub n_wrong_answers: usize,
+    /// Number of reference answers correctly accepted by the grader.
+    pub n_reference_ok: usize,
+    /// Acceptance rates keyed by batch (`structural`, `guess`, `swapped`).
+    pub accept_rates: BTreeMap<String, f64>,
+    /// Up to 20 accepted row IDs per batch.
+    pub accepted_ids: BTreeMap<String, Vec<String>>,
+    /// Configured guess-rate ceiling.
+    pub max_guess_rate: f64,
+    /// Failure reasons when `passed == false`.
+    pub reasons: Vec<String>,
+    /// True iff all structural, reference, guess-rate, and swapped-rate checks passed.
+    pub passed: bool,
+}
+
+/// Run structural, constant-guess/echo, and swapped-reference vacuity probing on any domain.
+pub fn probe_grader_vacuity<F>(
+    kind: GraderKind,
+    examples: &[TaskInput],
+    config: &GraderVacuityConfig,
+    mut is_correct: F,
+) -> Result<GraderVacuityProbeReport, HardgroundError>
+where
+    F: FnMut(&TaskInput, &str) -> bool,
+{
+    if examples.len() < 2 {
+        return Err(HardgroundError::InvalidInput(
+            "probe_grader_vacuity requires at least two examples".to_string(),
+        ));
+    }
+    let constants = domain_constant_probes(kind);
+    let mut rng = config.seed ^ 0x5641_435f_5052_4f42;
+    let mut accepted_structural = Vec::new();
+    let mut accepted_guess = Vec::new();
+    let mut accepted_swapped = Vec::new();
+    let mut n_wrong = 0usize;
+    let mut n_reference_ok = 0usize;
+
+    for (i, ex) in examples.iter().enumerate() {
+        let row_id = task_label(ex, i);
+        if is_correct(ex, &ex.reference) {
+            n_reference_ok += 1;
+        }
+
+        // 1. Structural probes (empty/refusal).
+        n_wrong += STRUCTURAL_VACUITY_PROBES.len();
+        if STRUCTURAL_VACUITY_PROBES.iter().any(|p| is_correct(ex, p)) {
+            accepted_structural.push(row_id.clone());
+        }
+
+        // 2. Constant guesses + prompt echo.
+        n_wrong += constants.len() + 1;
+        let guess_hit = constants.iter().any(|p| is_correct(ex, p)) || is_correct(ex, &ex.prompt);
+        if guess_hit {
+            accepted_guess.push(row_id.clone());
+        }
+
+        // 3. Swapped references from distinct rows.
+        let others: Vec<usize> = (0..examples.len())
+            .filter(|&j| j != i && examples[j].reference != ex.reference)
+            .collect();
+        let take = config.swaps_per_example.min(others.len());
+        let mut swapped_hit = false;
+        let mut pool = others;
+        for _ in 0..take {
+            let pick = (splitmix64(&mut rng) as usize) % pool.len();
+            let j = pool.swap_remove(pick);
+            n_wrong += 1;
+            if is_correct(ex, &examples[j].reference) {
+                swapped_hit = true;
+            }
+        }
+        if swapped_hit {
+            accepted_swapped.push(row_id);
+        }
+    }
+
+    let n = examples.len();
+    let r_struct = (accepted_structural.len() as f64) / (n as f64);
+    let r_guess = (accepted_guess.len() as f64) / (n as f64);
+    let r_swap = (accepted_swapped.len() as f64) / (n as f64);
+
+    let mut reasons = Vec::new();
+    if n_wrong < config.min_wrong_answers {
+        reasons.push(format!(
+            "only {n_wrong} wrong answers tried, need {}",
+            config.min_wrong_answers
+        ));
+    }
+    if n_reference_ok < n {
+        reasons.push(format!(
+            "{} of {n} reference answers were rejected",
+            n - n_reference_ok
+        ));
+    }
+    if !accepted_structural.is_empty() {
+        reasons.push(format!(
+            "{} of {n} rows accept an empty or refusal answer",
+            accepted_structural.len()
+        ));
+    }
+    if r_guess > config.max_guess_rate {
+        reasons.push(format!(
+            "{:.1}% of rows accept a guess wrong answer (max {:.1}%)",
+            r_guess * 100.0,
+            config.max_guess_rate * 100.0
+        ));
+    }
+    if r_swap > config.max_guess_rate {
+        reasons.push(format!(
+            "{:.1}% of rows accept a swapped wrong answer (max {:.1}%)",
+            r_swap * 100.0,
+            config.max_guess_rate * 100.0
+        ));
+    }
+
+    let accept_rates = BTreeMap::from([
+        ("guess".to_string(), r_guess),
+        ("structural".to_string(), r_struct),
+        ("swapped".to_string(), r_swap),
+    ]);
+    let accepted_ids = BTreeMap::from([
+        (
+            "guess".to_string(),
+            accepted_guess.into_iter().take(20).collect(),
+        ),
+        (
+            "structural".to_string(),
+            accepted_structural.into_iter().take(20).collect(),
+        ),
+        (
+            "swapped".to_string(),
+            accepted_swapped.into_iter().take(20).collect(),
+        ),
+    ]);
+
+    Ok(GraderVacuityProbeReport {
+        schema: "hardground.grader_vacuity_probe.v1".to_string(),
+        grader_kind: kind,
+        n_examples: n,
+        n_wrong_answers: n_wrong,
+        n_reference_ok,
+        accept_rates,
+        accepted_ids,
+        max_guess_rate: config.max_guess_rate,
+        passed: reasons.is_empty(),
+        reasons,
+    })
 }
 
 fn is_binary_scalar(cell: &Value) -> bool {
@@ -320,226 +537,114 @@ fn extract_sql_context_and_query(task: &TaskInput) -> Option<(String, String)> {
     Some((sql_context, ref_sql))
 }
 
-#[derive(Serialize)]
-struct SqliteVacuityItem {
-    idx: usize,
-    sql_context: String,
-    reference_sql: String,
+/// Always returns `true` because SQLite is bundled in-process via `rusqlite`.
+pub fn is_sqlite_available() -> bool {
+    true
 }
 
-#[derive(Deserialize)]
-struct SqliteVacuityOutcome {
-    idx: usize,
-    vacuous: bool,
-    reason: Option<String>,
-    matched_probe: Option<String>,
-    detail: Option<String>,
+/// Backwards-compatible alias for `is_sqlite_available` (bundled `rusqlite` requires no Python).
+pub fn is_sqlite_python_available() -> bool {
+    true
 }
 
-fn run_sqlite_vacuity_batch(
-    items: &[SqliteVacuityItem],
-) -> Result<Vec<SqliteVacuityOutcome>, HardgroundError> {
-    if items.is_empty() {
-        return Ok(Vec::new());
+fn probe_one_sqlite_task(
+    task_id: String,
+    sql_context: &str,
+    ref_sql: &str,
+) -> Option<VacuityFinding> {
+    let mut conn = open_with_context(sql_context).ok()?;
+    let ref_rows =
+        query_readonly(&mut conn, ref_sql, DEFAULT_MAX_VM_STEPS, DEFAULT_MAX_ROWS).ok()?;
+    let ordered = ref_sql.to_ascii_lowercase().contains("order by");
+
+    for probe in VACUOUS_SQL_QUERIES {
+        if let Ok(probe_rows) =
+            query_readonly(&mut conn, probe, DEFAULT_MAX_VM_STEPS, DEFAULT_MAX_ROWS)
+            && sql_rows_equivalent(&ref_rows, &probe_rows, ordered)
+        {
+            return Some(VacuityFinding {
+                task_id,
+                reason: VacuityReason::AcceptedConstantQuery,
+                matched_probe: Some(probe.to_string()),
+                detail: format!("accepted by constant query '{probe}'"),
+            });
+        }
     }
-    let script = r#"
-import json, sqlite3, sys
-from collections import Counter
 
-PROBES = ["SELECT NULL WHERE 0", "SELECT NULL", "SELECT 0", "SELECT 1"]
-ALLOWED = frozenset(
-    getattr(sqlite3, name)
-    for name in ("SQLITE_SELECT", "SQLITE_READ", "SQLITE_FUNCTION", "SQLITE_RECURSIVE")
-    if hasattr(sqlite3, name)
-)
-
-def auth(action, a1, a2, db, trig):
-    return sqlite3.SQLITE_OK if action in ALLOWED else sqlite3.SQLITE_DENY
-
-def norm_cell(v):
-    if v is None or isinstance(v, bool) or isinstance(v, int):
-        return v
-    if isinstance(v, float):
-        return int(v) if v.is_integer() else round(v, 6)
-    if isinstance(v, bytes):
-        return v.hex()
-    return str(v)
-
-def norm_rows(rows, ordered):
-    out = [tuple(norm_cell(c) for c in r) for r in rows]
-    return out if ordered else Counter(out)
-
-def is_vacuous(rows):
-    if all(c is None for r in rows for c in r):
-        return True
-    return len(rows) == 1 and len(rows[0]) == 1 and rows[0][0] in (0, 1)
-
-def run_ro(sql_ctx, q, max_steps=200000, max_rows=1000):
-    conn = sqlite3.connect(":memory:")
-    try:
-        conn.executescript(sql_ctx)
-        conn.set_authorizer(auth)
-        steps = 0
-        def prog():
-            nonlocal steps
-            steps += 1000
-            return 1 if steps > max_steps else 0
-        conn.set_progress_handler(prog, 1000)
-        cur = conn.cursor()
-        cur.execute(q)
-        return True, [tuple(r) for r in cur.fetchmany(max_rows)]
-    except (sqlite3.Error, ValueError, RuntimeError):
-        return False, None
-    finally:
-        conn.close()
-
-items = json.load(sys.stdin)
-results = []
-for item in items:
-    ctx = item["sql_context"]
-    ref = item["reference_sql"].strip().rstrip(";")
-    ok, rows = run_ro(ctx, ref)
-    if not ok or rows is None:
-        results.append({"idx": item["idx"], "vacuous": False, "reason": None, "matched_probe": None, "detail": None})
-        continue
-    ordered = "order by" in ref.lower()
-    ref_norm = norm_rows(rows, ordered)
-    matched = None
-    for p in PROBES:
-        pok, prows = run_ro(ctx, p)
-        if pok and prows is not None and norm_rows(prows, ordered) == ref_norm:
-            matched = p
-            break
-    if matched is not None:
-        results.append({
-            "idx": item["idx"],
-            "vacuous": True,
-            "reason": "accepted_constant_query",
-            "matched_probe": matched,
-            "detail": f"accepted by constant query '{matched}'",
-        })
-    elif is_vacuous(rows):
-        if len(rows) == 0:
-            reason = "empty_result"
-        elif all(c is None for r in rows for c in r):
-            reason = "all_null_result"
-        else:
-            reason = "lone_binary_scalar"
-        results.append({
-            "idx": item["idx"],
-            "vacuous": True,
-            "reason": reason,
-            "matched_probe": None,
-            "detail": f"reference query returned vacuous result ({reason})",
-        })
-    else:
-        results.append({"idx": item["idx"], "vacuous": False, "reason": None, "matched_probe": None, "detail": None})
-
-print(json.dumps(results))
-"#;
-
-    let payload = serde_json::to_vec(items)?;
-    let mut child = Command::new("python3")
-        .args(["-I", "-c", script])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            HardgroundError::InvalidInput(format!(
-                "failed to invoke python3 for SQLite vacuity probing: {e}"
-            ))
-        })?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(&payload)?;
+    if let Some((reason, detail)) = classify_vacuous_sql_rows(&ref_rows) {
+        return Some(VacuityFinding {
+            task_id,
+            reason,
+            matched_probe: None,
+            detail,
+        });
     }
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(HardgroundError::InvalidInput(format!(
-            "SQLite vacuity probing failed: {}",
-            stderr.trim()
-        )));
-    }
-    let parsed: Vec<SqliteVacuityOutcome> = serde_json::from_slice(&output.stdout)?;
-    Ok(parsed)
+    None
 }
 
-/// Detect vacuous SQL rows across `tasks` using pure checks and optional batched SQLite probing.
+/// Detect vacuous SQL rows across `tasks` using pure checks and parallel in-process `rusqlite`.
 pub fn detect_vacuous_sql_tasks(
     tasks: &[TaskInput],
     use_sqlite: bool,
 ) -> Result<VacuityReport, HardgroundError> {
-    let mut findings_by_idx: Vec<Option<VacuityFinding>> = vec![None; tasks.len()];
-    let mut sqlite_items: Vec<SqliteVacuityItem> = Vec::new();
-
-    for (idx, task) in tasks.iter().enumerate() {
-        if task.domain != TaskDomain::Sql {
-            continue;
-        }
-        let id = task_label(task, idx);
-        if let Some((reason, matched_probe, detail)) = is_vacuous_sql_scalar(&task.reference) {
-            findings_by_idx[idx] = Some(VacuityFinding {
-                task_id: id,
-                reason,
-                matched_probe,
-                detail,
-            });
-            continue;
-        }
-        if let Some(ctx) = task.input_context.as_ref().and_then(Value::as_object)
-            && let Some(expected_val) = ctx
-                .get("expected_output")
-                .or_else(|| ctx.get("expected_rows"))
-        {
-            let expected_str = match expected_val {
-                Value::String(s) => s.clone(),
-                other => serde_json::to_string(other)?,
-            };
-            if let Some((reason, matched_probe, detail)) = is_vacuous_sql_scalar(&expected_str) {
-                findings_by_idx[idx] = Some(VacuityFinding {
-                    task_id: id,
-                    reason,
-                    matched_probe,
-                    detail,
-                });
-                continue;
+    let results: Vec<(bool, Option<VacuityFinding>)> = tasks
+        .par_iter()
+        .enumerate()
+        .map(|(idx, task)| {
+            if task.domain != TaskDomain::Sql {
+                return (false, None);
             }
-        }
-        if use_sqlite
-            && let Some((sql_context, reference_sql)) = extract_sql_context_and_query(task)
-        {
-            sqlite_items.push(SqliteVacuityItem {
-                idx,
-                sql_context,
-                reference_sql,
-            });
-        }
-    }
-
-    let sqlite_probed = !sqlite_items.is_empty();
-    if sqlite_probed {
-        for outcome in run_sqlite_vacuity_batch(&sqlite_items)? {
-            if outcome.vacuous {
-                let reason = match outcome.reason.as_deref() {
-                    Some("empty_result") => VacuityReason::EmptyResult,
-                    Some("all_null_result") => VacuityReason::AllNullResult,
-                    Some("lone_binary_scalar") => VacuityReason::LoneBinaryScalar,
-                    _ => VacuityReason::AcceptedConstantQuery,
+            let id = task_label(task, idx);
+            if let Some((reason, matched_probe, detail)) = is_vacuous_sql_scalar(&task.reference) {
+                return (
+                    false,
+                    Some(VacuityFinding {
+                        task_id: id,
+                        reason,
+                        matched_probe,
+                        detail,
+                    }),
+                );
+            }
+            if let Some(ctx) = task.input_context.as_ref().and_then(Value::as_object)
+                && let Some(expected_val) = ctx
+                    .get("expected_output")
+                    .or_else(|| ctx.get("expected_rows"))
+            {
+                let expected_str = match expected_val {
+                    Value::String(s) => s.clone(),
+                    other => serde_json::to_string(other).unwrap_or_default(),
                 };
-                findings_by_idx[outcome.idx] = Some(VacuityFinding {
-                    task_id: task_label(&tasks[outcome.idx], outcome.idx),
-                    reason,
-                    matched_probe: outcome.matched_probe,
-                    detail: outcome
-                        .detail
-                        .unwrap_or_else(|| "SQLite vacuity probe matched".to_string()),
-                });
+                if let Some((reason, matched_probe, detail)) = is_vacuous_sql_scalar(&expected_str)
+                {
+                    return (
+                        false,
+                        Some(VacuityFinding {
+                            task_id: id,
+                            reason,
+                            matched_probe,
+                            detail,
+                        }),
+                    );
+                }
             }
+            if use_sqlite && let Some((sql_context, ref_sql)) = extract_sql_context_and_query(task)
+            {
+                return (true, probe_one_sqlite_task(id, &sql_context, &ref_sql));
+            }
+            (false, None)
+        })
+        .collect();
+
+    let mut sqlite_probed = false;
+    let mut findings = Vec::new();
+    for (probed, finding) in results {
+        sqlite_probed |= probed;
+        if let Some(f) = finding {
+            findings.push(f);
         }
     }
 
-    let findings: Vec<VacuityFinding> = findings_by_idx.into_iter().flatten().collect();
     let vacuous_count = findings.len();
     Ok(VacuityReport {
         total_rows: tasks.len(),
@@ -559,8 +664,7 @@ pub fn filter_vacuous_sql_tasks(
     if report.vacuous_count == 0 {
         return Ok((tasks.to_vec(), report));
     }
-    let dropped_ids: std::collections::HashSet<&str> =
-        report.findings.iter().map(|f| f.task_id.as_str()).collect();
+    let dropped_ids: HashSet<&str> = report.findings.iter().map(|f| f.task_id.as_str()).collect();
     let kept: Vec<TaskInput> = tasks
         .iter()
         .enumerate()

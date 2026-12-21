@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hardground.dev/schemas/eval_cone.v1.schema.json",
+  "title": "Hardground EvalCone v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "task",
+    "task_settings",
+    "grader_sources",
+    "manifest_sha256",
+    "test_rows_blake3",
+    "eval_config",
+    "eval_cone_blake3"
+  ],
+  "properties": {
+    "schema": { "const": "hardground.eval_cone.v1" },
+    "task": { "type": "string", "minLength": 1 },
+    "task_settings": { "type": "object" },
+    "grader_sources": { "type": "object" },
+    "manifest_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "test_rows_blake3": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "eval_config": { "type": "object" },
+    "eval_cone_blake3": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

@@ -15,6 +15,7 @@
 //! assert!(ngram_jaccard("hello world", "completely different", 5) < 0.5);
 //! ```
 
+pub mod attestation;
 pub mod crypto;
 pub mod curriculum;
 pub mod decontam;
@@ -23,19 +24,39 @@ pub mod error;
 pub mod eval_cone;
 pub mod export;
 pub mod gate;
+pub mod importers;
 pub mod leakage;
+pub mod quarantine;
 pub mod retention;
 pub mod schema;
 pub mod splits;
+pub mod stats;
 
+pub use attestation::{
+    DSSE_PAYLOAD_TYPE, DsseEnvelope, DsseSignature, HARDGROUND_PREDICATE_TYPE,
+    IN_TOTO_STATEMENT_TYPE, InTotoStatement, InTotoSubject, base64_decode, base64_encode,
+    create_dsse_attestation, dsse_pae, verify_dsse_attestation,
+};
 pub use eval_cone::{
     EVAL_CONE_FILENAME, EVAL_CONE_SCHEMA, EvalCone, build_eval_cone, compute_test_rows_blake3,
     pin_eval_cone, verify_eval_cone,
 };
+pub use importers::{ImportPreset, import_preset_jsonl};
+pub use quarantine::{
+    QUARANTINE_DOMAIN, QUARANTINE_SCHEMA, ReferenceQuarantine, build_reference_quarantine,
+    filter_quarantined_tasks, load_reference_quarantine, row_key, verify_reference_quarantine,
+};
 pub use retention::{
-    DEFAULT_ALPHA, DEFAULT_MAX_DROP, RETENTION_REPORT_SCHEMA, RetentionConfig, RetentionReport,
-    alpha_from_z_loss, evaluate_retention_jsonl, evaluate_retention_pairs,
+    DEFAULT_ALPHA, DEFAULT_MAX_DROP, RETENTION_BATTERY_SCHEMA, RETENTION_REPORT_SCHEMA,
+    RetentionBatteryReport, RetentionConfig, RetentionReport, alpha_from_z_loss,
+    evaluate_retention_battery, evaluate_retention_jsonl, evaluate_retention_pairs,
     parse_retention_rows_jsonl, sign_test_p_loss,
+};
+pub use stats::{
+    DEFAULT_EVALUE_ALPHA, DEFAULT_KL_BUDGET, DEFAULT_MIN_PROMOTION_N, EValueReport,
+    PROMOTION_REPORT_SCHEMA, PromotionConfig, PromotionReport, SequentialEProcessReport,
+    evaluate_promotion_jsonl, exact_mcnemar_pvalue, paired_e_value, paired_z_score,
+    sequential_e_process, stouffer_combined_z,
 };
 
 pub use decontam::{

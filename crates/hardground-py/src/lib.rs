@@ -7,23 +7,28 @@ use hardground_core::curriculum::stp::{
     RolloutRecord, StpConfig, ingest_stp_failures, parse_runner_rollouts_jsonl,
 };
 use hardground_core::{
-    AzrConfig, BenchmarkItem, DEFAULT_ALPHA, DEFAULT_MAX_DROP, DecontamConfig,
-    DecontaminationReport, DurerExportOptions, EvalCone, ExportFormat, GatePolicy,
-    GraderSoundnessRef, HardgroundError, PreLoopGateReport, RetentionConfig, SplitConfig,
-    TaskDomain, TaskInput, VtbBundle, alpha_from_z_loss, attach_grader_soundness_ref, blake3_hex,
-    build_eval_cone, build_vtb_bundle, check_bundle_leakage, claim_test_slice,
-    decontaminate_bundle, evaluate_pre_loop_gate, evaluate_retention_jsonl,
-    evaluate_retention_pairs, export_bundle, export_durer_with_options, generate_signing_key,
-    key_id_from_verifying_key, parse_benchmark_jsonl, pin_eval_cone, read_test_slice_ledger,
-    sha256_hex, sign_test_p_loss, sign_vtb_bundle, signing_key_from_hex, synthesize_azr_triplets,
-    verify_decontam_report, verify_eval_cone, verify_gate_report, verify_vtb_bundle,
+    AzrConfig, BenchmarkItem, DEFAULT_ALPHA, DEFAULT_EVALUE_ALPHA, DEFAULT_KL_BUDGET,
+    DEFAULT_MAX_DROP, DEFAULT_MIN_PROMOTION_N, DecontamConfig, DecontaminationReport, DsseEnvelope,
+    DurerExportOptions, EvalCone, ExportFormat, GatePolicy, GraderSoundnessRef, HardgroundError,
+    ImportPreset, PreLoopGateReport, PromotionConfig, ReferenceQuarantine, RetentionBatteryReport,
+    RetentionConfig, SplitConfig, TaskDomain, TaskInput, VtbBundle, alpha_from_z_loss,
+    attach_grader_soundness_ref, blake3_hex, build_eval_cone, build_reference_quarantine,
+    build_vtb_bundle, check_bundle_leakage, claim_test_slice, create_dsse_attestation,
+    decontaminate_bundle, evaluate_pre_loop_gate, evaluate_promotion_jsonl,
+    evaluate_retention_battery, evaluate_retention_jsonl, evaluate_retention_pairs,
+    exact_mcnemar_pvalue, export_bundle, export_durer_with_options, filter_quarantined_tasks,
+    generate_signing_key, import_preset_jsonl, key_id_from_verifying_key, paired_e_value,
+    paired_z_score, parse_benchmark_jsonl, pin_eval_cone, read_test_slice_ledger, row_key,
+    sequential_e_process, sha256_hex, sign_test_p_loss, sign_vtb_bundle, signing_key_from_hex,
+    stouffer_combined_z, synthesize_azr_triplets, verify_decontam_report, verify_dsse_attestation,
+    verify_eval_cone, verify_gate_report, verify_reference_quarantine, verify_vtb_bundle,
     verify_vtb_bundle_path, verifying_key_from_hex, write_vtb_bundle_sidecar,
 };
 use hardground_fuzz::{
     AuditOptions, DEFAULT_SQL_WORLDS, GraderKind, GraderSoundnessReport, GraderTarget,
     MutationConfig, PassMode, ResourceLimits, SqlWorldCase, audit_grader_full,
     check_sql_worlds_sqlite, detect_vacuous_sql_tasks, filter_vacuous_sql_tasks,
-    is_sqlite_python_available, is_vacuous_sql_rows, verify_grader_report,
+    is_sqlite_available, is_vacuous_sql_rows, verify_grader_report,
 };
 use pyo3::exceptions::{PyFileNotFoundError, PyValueError};
 use pyo3::prelude::*;
@@ -98,8 +103,11 @@ fn py_keygen_json() -> PyResult<String> {
     test_pool_json,
     config_json = None,
     signing_key_hex = None,
-    drop_vacuous = false
+    drop_vacuous = false,
+    quarantine_json = None,
+    quarantine_pub_key_hex = None
 ))]
+#[allow(clippy::too_many_arguments)]
 fn py_build_bundle_json(
     bundle_id: &str,
     task_suite: &str,
@@ -108,19 +116,32 @@ fn py_build_bundle_json(
     config_json: Option<&str>,
     signing_key_hex: Option<&str>,
     drop_vacuous: bool,
+    quarantine_json: Option<&str>,
+    quarantine_pub_key_hex: Option<&str>,
 ) -> PyResult<String> {
     let mut train_pool: Vec<TaskInput> =
         serde_json::from_str(train_pool_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
     let mut test_pool: Vec<TaskInput> =
         serde_json::from_str(test_pool_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
     if drop_vacuous {
-        let use_sqlite = is_sqlite_python_available();
+        let use_sqlite = is_sqlite_available();
         train_pool = filter_vacuous_sql_tasks(&train_pool, use_sqlite)
             .map_err(map_err)?
             .0;
         test_pool = filter_vacuous_sql_tasks(&test_pool, use_sqlite)
             .map_err(map_err)?
             .0;
+    }
+    if let Some(q_raw) = quarantine_json {
+        let q: ReferenceQuarantine =
+            serde_json::from_str(q_raw).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let vk = match quarantine_pub_key_hex {
+            Some(h) => Some(verifying_key_from_hex(h).map_err(map_err)?),
+            None => None,
+        };
+        verify_reference_quarantine(&q, vk.as_ref()).map_err(map_err)?;
+        train_pool = filter_quarantined_tasks(&train_pool, &q).0;
+        test_pool = filter_quarantined_tasks(&test_pool, &q).0;
     }
     let cfg: SplitConfig = match config_json {
         Some(raw) => serde_json::from_str(raw).map_err(|e| PyValueError::new_err(e.to_string()))?,
@@ -215,7 +236,8 @@ fn py_leak_check_bundle_json(bundle_json: &str, max_jaccard: Option<f64>) -> PyR
     max_cpu_secs = 5,
     extra_probes = vec![],
     benign_payloads = vec![],
-    sql_worlds = None
+    sql_worlds = None,
+    max_processes = None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn py_audit_grader_command_json(
@@ -232,6 +254,7 @@ fn py_audit_grader_command_json(
     extra_probes: Vec<String>,
     benign_payloads: Vec<String>,
     sql_worlds: Option<usize>,
+    max_processes: Option<u64>,
 ) -> PyResult<String> {
     let parsed_kind = GraderKind::parse(kind).map_err(map_err)?;
     let parsed_pass_mode = match pass_mode.trim().to_ascii_lowercase().as_str() {
@@ -257,6 +280,7 @@ fn py_audit_grader_command_json(
     let options = AuditOptions {
         limits: ResourceLimits {
             max_cpu_secs,
+            max_processes,
             ..ResourceLimits::default()
         },
         mutation: MutationConfig {
@@ -764,6 +788,254 @@ fn py_export_bundle(
     serde_json::to_string(&summary).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
+#[pyfunction]
+#[pyo3(name = "row_key")]
+fn py_row_key(prompt: &str, reference: &str) -> String {
+    row_key(prompt, reference)
+}
+
+#[pyfunction]
+#[pyo3(name = "build_reference_quarantine_json", signature = (
+    task_suite,
+    reason,
+    rejected_keys,
+    signing_key_hex = None
+))]
+fn py_build_reference_quarantine_json(
+    task_suite: &str,
+    reason: &str,
+    rejected_keys: Vec<String>,
+    signing_key_hex: Option<&str>,
+) -> PyResult<String> {
+    let sk = match signing_key_hex {
+        Some(h) => Some(signing_key_from_hex(h).map_err(map_err)?),
+        None => None,
+    };
+    let q = build_reference_quarantine(task_suite, reason, &rejected_keys, sk.as_ref())
+        .map_err(map_err)?;
+    serde_json::to_string(&q).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "verify_reference_quarantine_json", signature = (
+    quarantine_json,
+    public_key_hex = None
+))]
+fn py_verify_reference_quarantine_json(
+    quarantine_json: &str,
+    public_key_hex: Option<&str>,
+) -> PyResult<()> {
+    let q: ReferenceQuarantine =
+        serde_json::from_str(quarantine_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let vk = match public_key_hex {
+        Some(h) => Some(verifying_key_from_hex(h).map_err(map_err)?),
+        None => None,
+    };
+    verify_reference_quarantine(&q, vk.as_ref()).map_err(map_err)
+}
+
+#[pyfunction]
+#[pyo3(name = "filter_quarantined_tasks_json")]
+fn py_filter_quarantined_tasks_json(tasks_json: &str, quarantine_json: &str) -> PyResult<String> {
+    let tasks: Vec<TaskInput> =
+        serde_json::from_str(tasks_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let q: ReferenceQuarantine =
+        serde_json::from_str(quarantine_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let (kept, dropped) = filter_quarantined_tasks(&tasks, &q);
+    let payload = serde_json::json!({
+        "tasks": kept,
+        "dropped": dropped,
+    });
+    serde_json::to_string(&payload).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "paired_z_score")]
+fn py_paired_z_score(wins: usize, losses: usize) -> f64 {
+    paired_z_score(wins, losses)
+}
+
+#[pyfunction]
+#[pyo3(name = "exact_mcnemar_pvalue")]
+fn py_exact_mcnemar_pvalue(wins: usize, losses: usize) -> f64 {
+    exact_mcnemar_pvalue(wins, losses)
+}
+
+#[pyfunction]
+#[pyo3(name = "stouffer_combined_z")]
+fn py_stouffer_combined_z(zs: Vec<f64>) -> f64 {
+    stouffer_combined_z(&zs)
+}
+
+#[pyfunction]
+#[pyo3(name = "paired_e_value_json", signature = (
+    discordant_gain,
+    discordant_loss,
+    alpha = DEFAULT_EVALUE_ALPHA
+))]
+fn py_paired_e_value_json(
+    discordant_gain: usize,
+    discordant_loss: usize,
+    alpha: f64,
+) -> PyResult<String> {
+    let rep = paired_e_value(discordant_gain, discordant_loss, alpha).map_err(map_err)?;
+    serde_json::to_string(&rep).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "sequential_e_process_json", signature = (
+    rounds,
+    alpha = DEFAULT_EVALUE_ALPHA
+))]
+fn py_sequential_e_process_json(rounds: Vec<(usize, usize)>, alpha: f64) -> PyResult<String> {
+    let rep = sequential_e_process(&rounds, alpha).map_err(map_err)?;
+    serde_json::to_string(&rep).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "evaluate_retention_battery_json", signature = (
+    pairs,
+    max_drop = DEFAULT_MAX_DROP,
+    alpha = None,
+    z_loss = None
+))]
+fn py_evaluate_retention_battery_json(
+    pairs: Vec<(String, String, String)>,
+    max_drop: f64,
+    alpha: Option<f64>,
+    z_loss: Option<f64>,
+) -> PyResult<String> {
+    let cfg = resolve_retention_config(max_drop, alpha, z_loss)?;
+    let mapped: Vec<(String, PathBuf, PathBuf)> = pairs
+        .into_iter()
+        .map(|(t, b, c)| (t, PathBuf::from(b), PathBuf::from(c)))
+        .collect();
+    let rep = evaluate_retention_battery(&mapped, &cfg).map_err(map_err)?;
+    serde_json::to_string(&rep).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "evaluate_promotion_jsonl_json", signature = (
+    base_path,
+    cand_path,
+    min_n = DEFAULT_MIN_PROMOTION_N,
+    z_threshold = 2.0,
+    require_evalue = false,
+    evalue_alpha = DEFAULT_EVALUE_ALPHA,
+    anchor_kl = None,
+    kl_budget = Some(DEFAULT_KL_BUDGET),
+    total_variation = None,
+    tv_cap = None,
+    retention_battery_json = None
+))]
+#[allow(clippy::too_many_arguments)]
+fn py_evaluate_promotion_jsonl_json(
+    base_path: &str,
+    cand_path: &str,
+    min_n: usize,
+    z_threshold: f64,
+    require_evalue: bool,
+    evalue_alpha: f64,
+    anchor_kl: Option<f64>,
+    kl_budget: Option<f64>,
+    total_variation: Option<f64>,
+    tv_cap: Option<f64>,
+    retention_battery_json: Option<&str>,
+) -> PyResult<String> {
+    let retention: Option<RetentionBatteryReport> = match retention_battery_json {
+        Some(raw) => {
+            Some(serde_json::from_str(raw).map_err(|e| PyValueError::new_err(e.to_string()))?)
+        }
+        None => None,
+    };
+    let cfg = PromotionConfig {
+        min_n,
+        z_threshold,
+        require_evalue,
+        evalue_alpha,
+        anchor_kl,
+        kl_budget,
+        total_variation,
+        tv_cap,
+    };
+    let rep = evaluate_promotion_jsonl(
+        Path::new(base_path),
+        Path::new(cand_path),
+        &cfg,
+        retention.as_ref(),
+    )
+    .map_err(map_err)?;
+    serde_json::to_string(&rep).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "create_dsse_attestation_json", signature = (
+    bundle_json,
+    gate_report_json,
+    signing_key_hex,
+    eval_cone_json = None,
+    quarantine_json = None
+))]
+fn py_create_dsse_attestation_json(
+    bundle_json: &str,
+    gate_report_json: &str,
+    signing_key_hex: &str,
+    eval_cone_json: Option<&str>,
+    quarantine_json: Option<&str>,
+) -> PyResult<String> {
+    let bundle: VtbBundle =
+        serde_json::from_str(bundle_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let gate: PreLoopGateReport =
+        serde_json::from_str(gate_report_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let cone: Option<EvalCone> = match eval_cone_json {
+        Some(raw) => {
+            Some(serde_json::from_str(raw).map_err(|e| PyValueError::new_err(e.to_string()))?)
+        }
+        None => None,
+    };
+    let q: Option<ReferenceQuarantine> = match quarantine_json {
+        Some(raw) => {
+            Some(serde_json::from_str(raw).map_err(|e| PyValueError::new_err(e.to_string()))?)
+        }
+        None => None,
+    };
+    let sk = signing_key_from_hex(signing_key_hex).map_err(map_err)?;
+    let env =
+        create_dsse_attestation(&bundle, &gate, cone.as_ref(), q.as_ref(), &sk).map_err(map_err)?;
+    serde_json::to_string(&env).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "verify_dsse_attestation_json")]
+fn py_verify_dsse_attestation_json(envelope_json: &str, public_key_hex: &str) -> PyResult<String> {
+    let env: DsseEnvelope =
+        serde_json::from_str(envelope_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let vk = verifying_key_from_hex(public_key_hex).map_err(map_err)?;
+    let stmt = verify_dsse_attestation(&env, &vk).map_err(map_err)?;
+    serde_json::to_string(&stmt).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "import_preset_jsonl", signature = (
+    preset,
+    raw_jsonl,
+    source_uri,
+    license = "unknown",
+    human_verified = false
+))]
+fn py_import_preset_jsonl(
+    preset: &str,
+    raw_jsonl: &str,
+    source_uri: &str,
+    license: &str,
+    human_verified: bool,
+) -> PyResult<String> {
+    let parsed = ImportPreset::parse(preset).map_err(map_err)?;
+    let rows = import_preset_jsonl(parsed, raw_jsonl, source_uri, license, human_verified)
+        .map_err(map_err)?;
+    serde_json::to_string(&rows).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
 #[pymodule]
 fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("LeakageError", py.get_type::<LeakageError>())?;
@@ -804,5 +1076,19 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_evaluate_pre_loop_gate_json, m)?)?;
     m.add_function(wrap_pyfunction!(py_verify_gate_report_json, m)?)?;
     m.add_function(wrap_pyfunction!(py_export_bundle, m)?)?;
+    m.add_function(wrap_pyfunction!(py_row_key, m)?)?;
+    m.add_function(wrap_pyfunction!(py_build_reference_quarantine_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_verify_reference_quarantine_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_filter_quarantined_tasks_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_paired_z_score, m)?)?;
+    m.add_function(wrap_pyfunction!(py_exact_mcnemar_pvalue, m)?)?;
+    m.add_function(wrap_pyfunction!(py_stouffer_combined_z, m)?)?;
+    m.add_function(wrap_pyfunction!(py_paired_e_value_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_sequential_e_process_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_evaluate_retention_battery_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_evaluate_promotion_jsonl_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_create_dsse_attestation_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_verify_dsse_attestation_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_import_preset_jsonl, m)?)?;
     Ok(())
 }

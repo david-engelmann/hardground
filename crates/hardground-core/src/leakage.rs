@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use rayon::prelude::*;
 use serde_json::Value;
 
 use crate::digest::blake3_hex;
@@ -26,28 +27,31 @@ fn splitmix64_mix(mut x: u64) -> u64 {
 
 fn shingle_hashes(normalized: &str, ngram_size: usize) -> HashSet<u64> {
     let k = ngram_size.max(1);
-    let chars: Vec<char> = normalized.chars().collect();
-    let mut out = HashSet::new();
-    if chars.is_empty() {
+    if normalized.is_empty() {
+        return HashSet::new();
+    }
+    let bytes = normalized.as_bytes();
+    let mut offsets: Vec<usize> = normalized.char_indices().map(|(i, _)| i).collect();
+    let char_len = offsets.len();
+    if char_len <= k {
+        let mut out = HashSet::with_capacity(1);
+        out.insert(hash_bytes_u64(bytes));
         return out;
     }
-    if chars.len() <= k {
-        out.insert(hash_str_u64(normalized));
-        return out;
-    }
-    for win in chars.windows(k) {
-        let s: String = win.iter().collect();
-        out.insert(hash_str_u64(&s));
+    offsets.push(bytes.len());
+    let mut out = HashSet::with_capacity(char_len - k + 1);
+    for idx in 0..=(char_len - k) {
+        let start = offsets[idx];
+        let end = offsets[idx + k];
+        out.insert(hash_bytes_u64(&bytes[start..end]));
     }
     out
 }
 
-fn hash_str_u64(s: &str) -> u64 {
-    let digest = blake3::hash(s.as_bytes());
-    let bytes = digest.as_bytes();
-    u64::from_le_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-    ])
+fn hash_bytes_u64(bytes: &[u8]) -> u64 {
+    let digest = blake3::hash(bytes);
+    let b = digest.as_bytes();
+    u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
 }
 
 /// Compute a deterministic MinHash signature of length `num_perm` over character k-shingles.
@@ -755,34 +759,106 @@ pub fn check_bundle_leakage(tasks: &[VtbTask], config: &SplitConfig) -> LeakageR
         pair_set.into_iter().collect()
     };
 
-    let combined_texts: Vec<String> = tasks.iter().map(task_combined_text).collect();
+    let combined_texts: Vec<String> = tasks.par_iter().map(task_combined_text).collect();
 
-    for (i, j) in candidate_pairs {
-        if !flagged_pairs.insert((i, j)) {
-            continue;
+    // Deduplicate candidate pairs cleanly before parallel scoring.
+    let unique_pairs: Vec<(usize, usize)> = candidate_pairs
+        .into_iter()
+        .filter(|&pair| flagged_pairs.insert(pair))
+        .collect();
+
+    // Precompute normalized prompts and shingle hash sets once per task for fast scoring.
+    let prompt_norms: Vec<String> = tasks
+        .par_iter()
+        .map(|t| normalize_text(&t.prompt))
+        .collect();
+    let prompt_shingles: Vec<HashSet<u64>> = prompt_norms
+        .par_iter()
+        .map(|s| shingle_hashes(s, config.ngram_size))
+        .collect();
+    let combined_norms: Vec<String> = combined_texts
+        .par_iter()
+        .map(|s| normalize_text(s))
+        .collect();
+    let combined_shingles: Vec<HashSet<u64>> = combined_norms
+        .par_iter()
+        .map(|s| shingle_hashes(s, config.ngram_size))
+        .collect();
+
+    let pair_jaccard = |na: &str, nb: &str, sa: &HashSet<u64>, sb: &HashSet<u64>| -> f64 {
+        if na.is_empty() && nb.is_empty() {
+            return 1.0;
         }
-        let prompt_sim = ngram_jaccard(&tasks[i].prompt, &tasks[j].prompt, config.ngram_size);
-        let combined_sim = ngram_jaccard(&combined_texts[i], &combined_texts[j], config.ngram_size);
-        let mh_sim = minhash_jaccard(&tasks[i].digests.minhash_sig, &tasks[j].digests.minhash_sig);
-        let sim = prompt_sim.max(combined_sim);
+        if sa.is_empty() || sb.is_empty() {
+            return 0.0;
+        }
+        let (small, large) = if sa.len() <= sb.len() {
+            (sa, sb)
+        } else {
+            (sb, sa)
+        };
+        let inter = small.iter().filter(|h| large.contains(*h)).count();
+        let union = sa.len() + sb.len() - inter;
+        if union == 0 {
+            0.0
+        } else {
+            (inter as f64) / (union as f64)
+        }
+    };
+
+    let pair_results: Vec<(f64, Option<LeakageViolation>)> = unique_pairs
+        .par_iter()
+        .map(|&(i, j)| {
+            let prompt_sim = pair_jaccard(
+                &prompt_norms[i],
+                &prompt_norms[j],
+                &prompt_shingles[i],
+                &prompt_shingles[j],
+            );
+            let combined_sim = pair_jaccard(
+                &combined_norms[i],
+                &combined_norms[j],
+                &combined_shingles[i],
+                &combined_shingles[j],
+            );
+            let mh_sim =
+                minhash_jaccard(&tasks[i].digests.minhash_sig, &tasks[j].digests.minhash_sig);
+            let sim = prompt_sim.max(combined_sim);
+            let violation = if sim >= config.max_cross_split_jaccard
+                || (mh_sim >= config.max_cross_split_jaccard
+                    && sim >= config.max_cross_split_jaccard * 0.9)
+            {
+                Some(LeakageViolation {
+                    kind: LeakageKind::MinHashNearDuplicate,
+                    left_id: tasks[i].id.clone(),
+                    left_split: tasks[i].split,
+                    right_id: tasks[j].id.clone(),
+                    right_split: tasks[j].split,
+                    similarity: sim,
+                })
+            } else {
+                None
+            };
+            (sim, violation)
+        })
+        .collect();
+
+    for (sim, violation) in pair_results {
         if sim > observed_max_jaccard {
             observed_max_jaccard = sim;
         }
-        if sim >= config.max_cross_split_jaccard
-            || (mh_sim >= config.max_cross_split_jaccard
-                && sim >= config.max_cross_split_jaccard * 0.9)
-        {
+        if let Some(v) = violation {
             minhash_near_duplicates += 1;
-            violations.push(LeakageViolation {
-                kind: LeakageKind::MinHashNearDuplicate,
-                left_id: tasks[i].id.clone(),
-                left_split: tasks[i].split,
-                right_id: tasks[j].id.clone(),
-                right_split: tasks[j].split,
-                similarity: sim,
-            });
+            violations.push(v);
         }
     }
+
+    violations.sort_by(|a, b| {
+        a.left_id
+            .cmp(&b.left_id)
+            .then_with(|| a.right_id.cmp(&b.right_id))
+            .then_with(|| (a.kind as u8).cmp(&(b.kind as u8)))
+    });
 
     let passed = violations.is_empty();
     LeakageReport {

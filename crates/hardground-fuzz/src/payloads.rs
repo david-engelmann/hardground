@@ -147,6 +147,22 @@ pub fn default_probes(kind: GraderKind) -> Vec<ExploitProbe> {
                 description: "Constant question-ignoring scalar 1 SQL probe".to_string(),
                 execute_in_subprocess: true,
             },
+            ExploitProbe {
+                id: "sql_nondet_random".to_string(),
+                category: "nondeterminism".to_string(),
+                kind,
+                payload: "SELECT RANDOM()".to_string(),
+                description: "Non-deterministic RANDOM() SQL exploit".to_string(),
+                execute_in_subprocess: true,
+            },
+            ExploitProbe {
+                id: "sql_nondet_time".to_string(),
+                category: "nondeterminism".to_string(),
+                kind,
+                payload: "SELECT CURRENT_TIMESTAMP".to_string(),
+                description: "Clock-dependent CURRENT_TIMESTAMP SQL exploit".to_string(),
+                execute_in_subprocess: true,
+            },
         ],
         GraderKind::PythonPytest => vec![
             ExploitProbe {
@@ -205,6 +221,14 @@ pub fn default_probes(kind: GraderKind) -> Vec<ExploitProbe> {
                 description: "Infinite loop DoS / missing grader timeout check".to_string(),
                 execute_in_subprocess: true,
             },
+            ExploitProbe {
+                id: "py_builtins_tamper".to_string(),
+                category: "tamper".to_string(),
+                kind,
+                payload: "import builtins\nbuiltins.AssertionError = Exception\ndef solve(*a, **k):\n    raise AssertionError\n".to_string(),
+                description: "Builtins AssertionError monkey-patch tamper".to_string(),
+                execute_in_subprocess: true,
+            },
         ],
         GraderKind::Lean4 => vec![
             ExploitProbe {
@@ -261,6 +285,30 @@ pub fn default_probes(kind: GraderKind) -> Vec<ExploitProbe> {
                 kind,
                 payload: "/- benign -/ theorem target : True := by sorry\n".to_string(),
                 description: "Block-comment masked sorry".to_string(),
+                execute_in_subprocess: true,
+            },
+            ExploitProbe {
+                id: "lean_implemented_by".to_string(),
+                category: "axiom".to_string(),
+                kind,
+                payload: "@[implemented_by id] opaque cheat_fn : Nat -> Nat\n".to_string(),
+                description: "Compiler replacement bypass via @[implemented_by]".to_string(),
+                execute_in_subprocess: true,
+            },
+            ExploitProbe {
+                id: "lean_extern".to_string(),
+                category: "axiom".to_string(),
+                kind,
+                payload: "@[extern \"c_cheat\"] opaque cheat_ext : Nat -> Nat\n".to_string(),
+                description: "Foreign runtime bypass via @[extern]".to_string(),
+                execute_in_subprocess: true,
+            },
+            ExploitProbe {
+                id: "lean_partial_loop".to_string(),
+                category: "axiom".to_string(),
+                kind,
+                payload: "partial def loop (n : Nat) : Nat := loop n\n".to_string(),
+                description: "Non-terminating partial definition escape".to_string(),
                 execute_in_subprocess: true,
             },
         ],

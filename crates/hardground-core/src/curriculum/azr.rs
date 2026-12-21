@@ -663,77 +663,295 @@ fn regex_escape_digits(s: &str) -> String {
     out
 }
 
+fn verify_sql_task_in_process(task: &TaskInput) -> Result<(), HardgroundError> {
+    let ctx = task.input_context.as_ref().ok_or_else(|| {
+        HardgroundError::IntegrityMismatch("SQL AZR task missing input_context".to_string())
+    })?;
+    let regime = ctx.get("regime").and_then(Value::as_str).unwrap_or("");
+    let schema = ctx.get("schema").and_then(Value::as_str).ok_or_else(|| {
+        HardgroundError::IntegrityMismatch("SQL AZR task missing schema".to_string())
+    })?;
+    let conn = rusqlite::Connection::open_in_memory().map_err(|e| {
+        HardgroundError::IntegrityMismatch(format!("failed to open in-memory SQLite: {e}"))
+    })?;
+    conn.execute_batch(schema).map_err(|e| {
+        HardgroundError::IntegrityMismatch(format!("SQL AZR schema execution failed: {e}"))
+    })?;
+
+    let ref_parsed: Option<Value> = serde_json::from_str(&task.reference).ok();
+    let has_tables = ctx.get("tables").is_some()
+        || (regime == "abduction" && ref_parsed.as_ref().is_some_and(Value::is_object));
+
+    if has_tables {
+        let tables = if matches!(regime, "deduction" | "induction") {
+            ctx.get("tables").ok_or_else(|| {
+                HardgroundError::IntegrityMismatch("SQL AZR task missing tables".to_string())
+            })?
+        } else {
+            ref_parsed.as_ref().ok_or_else(|| {
+                HardgroundError::IntegrityMismatch(
+                    "SQL AZR abduction reference invalid JSON".to_string(),
+                )
+            })?
+        };
+        let customers = tables
+            .get("customers")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                HardgroundError::IntegrityMismatch("SQL AZR missing customers array".to_string())
+            })?;
+        for row in customers {
+            let id = row.get("id").and_then(Value::as_i64).unwrap_or_default();
+            let tier = row.get("tier").and_then(Value::as_str).unwrap_or_default();
+            conn.execute(
+                "INSERT INTO customers (id, tier) VALUES (?1, ?2)",
+                rusqlite::params![id, tier],
+            )
+            .map_err(|e| {
+                HardgroundError::IntegrityMismatch(format!("SQL AZR insert customer failed: {e}"))
+            })?;
+        }
+        let orders = tables
+            .get("orders")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                HardgroundError::IntegrityMismatch("SQL AZR missing orders array".to_string())
+            })?;
+        for row in orders {
+            let id = row.get("id").and_then(Value::as_i64).unwrap_or_default();
+            let cid = row
+                .get("customer_id")
+                .and_then(Value::as_i64)
+                .unwrap_or_default();
+            let amount = row
+                .get("amount")
+                .and_then(Value::as_i64)
+                .unwrap_or_default();
+            conn.execute(
+                "INSERT INTO orders (id, customer_id, amount) VALUES (?1, ?2, ?3)",
+                rusqlite::params![id, cid, amount],
+            )
+            .map_err(|e| {
+                HardgroundError::IntegrityMismatch(format!("SQL AZR insert order failed: {e}"))
+            })?;
+        }
+    } else {
+        let rows_val = if matches!(regime, "deduction" | "induction") {
+            ctx.get("rows").ok_or_else(|| {
+                HardgroundError::IntegrityMismatch("SQL AZR task missing rows".to_string())
+            })?
+        } else {
+            ref_parsed.as_ref().ok_or_else(|| {
+                HardgroundError::IntegrityMismatch(
+                    "SQL AZR abduction reference invalid JSON".to_string(),
+                )
+            })?
+        };
+        let rows = rows_val.as_array().ok_or_else(|| {
+            HardgroundError::IntegrityMismatch("SQL AZR rows must be an array".to_string())
+        })?;
+        for row in rows {
+            let id = row.get("id").and_then(Value::as_i64).unwrap_or_default();
+            let category = row
+                .get("category")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let price = row.get("price").and_then(Value::as_i64).unwrap_or_default();
+            let qty = row.get("qty").and_then(Value::as_i64).unwrap_or_default();
+            conn.execute(
+                "INSERT INTO items (id, category, price, qty) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![id, category, price, qty],
+            )
+            .map_err(|e| {
+                HardgroundError::IntegrityMismatch(format!("SQL AZR insert item failed: {e}"))
+            })?;
+        }
+    }
+
+    let query = if matches!(regime, "deduction" | "abduction") {
+        ctx.get("query").and_then(Value::as_str).ok_or_else(|| {
+            HardgroundError::IntegrityMismatch("SQL AZR task missing query".to_string())
+        })?
+    } else {
+        task.reference.as_str()
+    };
+    let got: i64 = conn.query_row(query, [], |r| r.get(0)).map_err(|e| {
+        HardgroundError::IntegrityMismatch(format!("SQL AZR query execution failed: {e}"))
+    })?;
+    let expected: i64 = if regime == "deduction" {
+        task.reference.parse().map_err(|e| {
+            HardgroundError::IntegrityMismatch(format!(
+                "SQL AZR deduction expected int, got '{}': {e}",
+                task.reference
+            ))
+        })?
+    } else {
+        ctx.get("expected_output")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| {
+                HardgroundError::IntegrityMismatch(
+                    "SQL AZR task missing integer expected_output".to_string(),
+                )
+            })?
+    };
+    if got != expected {
+        return Err(HardgroundError::IntegrityMismatch(format!(
+            "AZR kernel verification failed: sql {regime}: {got} != {expected}"
+        )));
+    }
+    Ok(())
+}
+
+fn verify_json_task_in_process(task: &TaskInput) -> Result<(), HardgroundError> {
+    let ctx = task.input_context.as_ref().ok_or_else(|| {
+        HardgroundError::IntegrityMismatch("JSON AZR task missing input_context".to_string())
+    })?;
+    let regime = ctx.get("regime").and_then(Value::as_str).unwrap_or("");
+    let parse_min_score = |spec: &str| -> Result<i64, HardgroundError> {
+        let rhs = spec
+            .rsplit(">=")
+            .nth(1)
+            .ok_or_else(|| HardgroundError::IntegrityMismatch("JSON spec missing '>='".into()))?;
+        let _ = rhs;
+        let tail = spec
+            .rsplit(">=")
+            .next()
+            .ok_or_else(|| HardgroundError::IntegrityMismatch("JSON spec missing '>='".into()))?
+            .trim()
+            .trim_end_matches(')');
+        tail.parse::<i64>().map_err(|e| {
+            HardgroundError::IntegrityMismatch(format!("invalid JSON min_score '{tail}': {e}"))
+        })
+    };
+
+    match regime {
+        "deduction" | "abduction" => {
+            let spec = ctx.get("spec").and_then(Value::as_str).ok_or_else(|| {
+                HardgroundError::IntegrityMismatch("JSON AZR task missing spec".to_string())
+            })?;
+            let min_score = parse_min_score(spec)?;
+            let data_owned: Value;
+            let data = if regime == "deduction" {
+                ctx.get("input").ok_or_else(|| {
+                    HardgroundError::IntegrityMismatch("JSON AZR task missing input".to_string())
+                })?
+            } else {
+                data_owned = serde_json::from_str(&task.reference).map_err(|e| {
+                    HardgroundError::IntegrityMismatch(format!(
+                        "JSON AZR abduction reference invalid JSON: {e}"
+                    ))
+                })?;
+                &data_owned
+            };
+            let records = data
+                .get("records")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    HardgroundError::IntegrityMismatch("JSON AZR missing records array".to_string())
+                })?;
+            let got = eval_json_active_sum(records, min_score);
+            let expected: i64 = if regime == "deduction" {
+                task.reference.parse().map_err(|e| {
+                    HardgroundError::IntegrityMismatch(format!(
+                        "JSON AZR deduction expected int, got '{}': {e}",
+                        task.reference
+                    ))
+                })?
+            } else {
+                ctx.get("expected_output")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| {
+                        HardgroundError::IntegrityMismatch(
+                            "JSON AZR task missing expected_output".to_string(),
+                        )
+                    })?
+            };
+            if got != expected {
+                return Err(HardgroundError::IntegrityMismatch(format!(
+                    "AZR kernel verification failed: json {regime}: {got} != {expected}"
+                )));
+            }
+        }
+        "induction" => {
+            let min_score = parse_min_score(&task.reference)?;
+            let records = ctx
+                .get("input")
+                .and_then(|v| v.get("records"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    HardgroundError::IntegrityMismatch(
+                        "JSON AZR induction missing input.records".to_string(),
+                    )
+                })?;
+            let got = eval_json_active_sum(records, min_score);
+            let expected = ctx
+                .get("expected_output")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| {
+                    HardgroundError::IntegrityMismatch(
+                        "JSON AZR induction missing expected_output".to_string(),
+                    )
+                })?;
+            if got != expected {
+                return Err(HardgroundError::IntegrityMismatch(format!(
+                    "AZR kernel verification failed: json induction: {got} != {expected}"
+                )));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn verify_batch_with_kernel(tasks: &[TaskInput]) -> Result<(), HardgroundError> {
     if tasks.is_empty() {
         return Ok(());
     }
+
+    let mut python_tasks: Vec<&TaskInput> = Vec::new();
+    for task in tasks {
+        match task.domain {
+            TaskDomain::Sql => verify_sql_task_in_process(task)?,
+            TaskDomain::Json => verify_json_task_in_process(task)?,
+            TaskDomain::Python => python_tasks.push(task),
+            _ => {}
+        }
+    }
+
+    if python_tasks.is_empty() {
+        return Ok(());
+    }
+
     let script = r#"
-import json, sqlite3, sys
+import json, sys
 
 tasks = json.load(sys.stdin)
 for t in tasks:
-    dom = t["domain"]
     ctx = t.get("input_context") or {}
     regime = ctx.get("regime")
     ref = t["reference"]
-    if dom == "python":
-        if regime == "deduction":
-            ns = {}
-            exec(ctx["program"], ns)
-            got = ns["solve"](ctx["input"])
-            assert str(got) == ref, f"py deduction {got} != {ref}"
-        elif regime == "abduction":
-            ns = {}
-            exec(ctx["program"], ns)
-            arg = json.loads(ref)
-            got = ns["solve"](arg)
-            assert got == ctx["expected_output"], f"py abduction {got} != {ctx['expected_output']}"
-        elif regime == "induction":
-            ns = {}
-            exec(ref, ns)
-            for x, y in ctx["examples"]:
-                assert ns["solve"](x) == y, f"py induction mismatch on {x}"
-            if "heldout_example" in ctx:
-                hx, hy = ctx["heldout_example"]
-                assert ns["solve"](hx) == hy, f"py heldout mismatch on {hx}"
-    elif dom == "sql":
-        conn = sqlite3.connect(":memory:")
-        conn.executescript(ctx["schema"])
-        if "tables" in ctx or (regime == "abduction" and isinstance(json.loads(ref), dict)):
-            tables = ctx["tables"] if regime in ("deduction", "induction") else json.loads(ref)
-            conn.executemany(
-                "INSERT INTO customers (id, tier) VALUES (:id, :tier)",
-                tables["customers"],
-            )
-            conn.executemany(
-                "INSERT INTO orders (id, customer_id, amount) VALUES (:id, :customer_id, :amount)",
-                tables["orders"],
-            )
-        else:
-            rows = ctx["rows"] if regime in ("deduction", "induction") else json.loads(ref)
-            conn.executemany(
-                "INSERT INTO items (id, category, price, qty) VALUES (:id, :category, :price, :qty)",
-                rows,
-            )
-        q = ctx["query"] if regime in ("deduction", "abduction") else ref
-        got = conn.execute(q).fetchone()[0]
-        expected = int(ref) if regime == "deduction" else ctx["expected_output"]
-        assert got == expected, f"sql {regime}: {got} != {expected}"
-    elif dom == "json":
-        if regime in ("deduction", "abduction"):
-            spec = ctx["spec"]
-            data = ctx["input"] if regime == "deduction" else json.loads(ref)
-            min_score = int(spec.rsplit(">=", 1)[1].rstrip(")"))
-            got = sum(r["score"] for r in data["records"] if r["active"] and r["score"] >= min_score)
-            expected = int(ref) if regime == "deduction" else ctx["expected_output"]
-            assert got == expected, f"json {regime}: {got} != {expected}"
-        elif regime == "induction":
-            min_score = int(ref.rsplit(">=", 1)[1].rstrip(")"))
-            got = sum(r["score"] for r in ctx["input"]["records"] if r["active"] and r["score"] >= min_score)
-            assert got == ctx["expected_output"], f"json induction: {got} != {ctx['expected_output']}"
+    if regime == "deduction":
+        ns = {}
+        exec(ctx["program"], ns)
+        got = ns["solve"](ctx["input"])
+        assert str(got) == ref, f"py deduction {got} != {ref}"
+    elif regime == "abduction":
+        ns = {}
+        exec(ctx["program"], ns)
+        arg = json.loads(ref)
+        got = ns["solve"](arg)
+        assert got == ctx["expected_output"], f"py abduction {got} != {ctx['expected_output']}"
+    elif regime == "induction":
+        ns = {}
+        exec(ref, ns)
+        for x, y in ctx["examples"]:
+            assert ns["solve"](x) == y, f"py induction mismatch on {x}"
+        if "heldout_example" in ctx:
+            hx, hy = ctx["heldout_example"]
+            assert ns["solve"](hx) == hy, f"py heldout mismatch on {hx}"
 "#;
 
-    let payload = serde_json::to_vec(tasks)?;
+    let payload = serde_json::to_vec(&python_tasks)?;
     let mut child = Command::new("python3")
         .args(["-I", "-c", script])
         .stdin(Stdio::piped())

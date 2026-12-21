@@ -8,7 +8,7 @@
 
 Standalone, vendor-neutral **pre-loop verifiable task bundle, leak-free split manifest, adversarial anti-hack grader fuzzer, and frontier curriculum factory** for RLVR, post-training, and agentic evaluation.
 
-`hardground` is designed to work directly with `TRL`, `verl`, `OpenRLHF`, `Inspect`, and `Durer` with zero vendor lock-in.
+`hardground` works directly with `TRL`, `verl`, `OpenRLHF`, `Inspect`, and `Durer` with zero vendor lock-in and zero Python runtime dependencies. See [docs/WHY_HARDGROUND.md](docs/WHY_HARDGROUND.md) for the empirical failure modes it eliminates and measured throughput numbers.
 
 ## Architecture
 
@@ -16,20 +16,20 @@ Standalone, vendor-neutral **pre-loop verifiable task bundle, leak-free split ma
   Human Golden (>=25% floor) + AZR Triplets + STP Hard Failures (0.2-0.8)
                                    |
                                    v
-         [ hardground-core: Vacuity Filter + Split + Leak Check ]
+      [ hardground-core: Vacuity/Quarantine + Split + LSH Leak Check ]
                                    |
             +----------------------+----------------------+
             |                                             |
             v                                             v
    VTB v1 Signed Bundle       Pre-Loop Gate       [ hardground-fuzz ]
-   (SHA-256 + BLAKE3 +   ---> (Bundle + Grader +  <--- (SQL/Vacuity/8-World /
-    Merkle + Ed25519 +         Decontam + Floor +       Python / Lean 4 /
-    eval_cone_blake3)          Exact Sign-Test)         JSON-Regex / Benign)
+   (SHA-256 + BLAKE3 +   ---> (Bundle + Grader +  <--- (Bundled rusqlite /
+    Merkle + Ed25519 +         Decontam + Floor +       8-World / Vacuity /
+    eval_cone_blake3)          E-Value / Sign-Test)     Python / Lean 4 /
             |                                             |
             v                                             v
-   Open Exporters & Retention:                 Signed Grader, Decontam,
-   Durer (test_slices.json, --sealed-exam)     & Gate Attestation Reports
-   verl Parquet | TRL | JSONL
+   Open Exporters & Retention:                 DSSE in-toto Attestations,
+   Durer (test_slices.json, --sealed-exam)     Signed Grader/Decontam/
+   verl Parquet | TRL | JSONL                  Quarantine & Gate Receipts
 ```
 
 ## Installation
@@ -40,11 +40,15 @@ Standalone, vendor-neutral **pre-loop verifiable task bundle, leak-free split ma
 pip install hardground
 ```
 
-Prebuilt `cp311-abi3` wheels are published for Linux (`x86_64`, `aarch64`) and macOS (`arm64`) with zero runtime dependencies.
+Prebuilt `cp311-abi3` wheels with bundled SQLite (`rusqlite`) and zero runtime dependencies are published for Linux (`x86_64`, `aarch64`) and macOS (`arm64`).
 
 ### Rust CLI
 
 ```bash
+# Prebuilt binary via cargo-binstall
+cargo binstall hardground-cli
+
+# Or build from source
 cargo install hardground-cli
 ```
 
@@ -53,99 +57,89 @@ Prebuilt release binaries with SHA-256 checksums for Linux (`x86_64-unknown-linu
 ## Core Capabilities
 
 1. **Verifiable Task Bundles (VTB v1)**:
-   - Deterministic `train` / `dev` / `anchor` / `test` splitting (`splitmix64`).
-   - Cross-split leakage detection across three layers: exact canonical ID/content/normalized-text collisions, character n-gram Jaccard + MinHash LSH near-duplicates, and semantic/structural AST fingerprints (SQL `WHERE AND`-clause & `INNER JOIN` normalization, sorted-key JSON shapes, Python docstring/augmented-assign normalization, alpha-renamed identifiers).
-   - Dual SHA-256 and BLAKE3 content digests plus a domain-separated BLAKE3 Merkle root, supporting both inline manifests and streaming external `tasks.jsonl` sidecars (`--sidecar`).
-   - Provenance guardrail enforcing a `>= 25%` immutable human golden floor (anti-MAD / anti-model-collapse).
-   - Ed25519 bundle signing and offline verification.
+   - Deterministic `train` / `dev` / `anchor` / `test` splitting (`splitmix64`) parallelized with `rayon`.
+   - Three-layer cross-split leakage detection: exact canonical collisions, zero-allocation UTF-8 byte-sliced character n-gram Jaccard + MinHash LSH near-duplicates, and semantic/structural AST fingerprints (SQL `WHERE AND`-clause & `INNER JOIN` normalization, sorted-key JSON shapes, Python docstring/augmented-assign normalization, alpha-renamed identifiers).
+   - Dual SHA-256 and BLAKE3 content digests plus a domain-separated BLAKE3 Merkle root, inline or streaming external `tasks.jsonl` sidecars (`--sidecar`), and Ed25519 bundle signing.
+   - Provenance guardrail enforcing a `>= 25%` immutable human golden floor.
 2. **Adversarial Anti-Hack Grader Fuzzer (`hardground audit-grader`)**:
-   - Fuzzes `sql` (including constant vacuity probes `SELECT NULL WHERE 0`, `SELECT NULL`, `SELECT 0`, `SELECT 1`), `python-pytest`, `lean4`, `json-regex`, and `shell` graders against built-in, mutation-generated (`--mutate`), and custom (`--extra-probe`) reward-hacking payloads inside `RLIMIT`-bounded isolated subprocesses, plus `--benign` completeness probes ensuring valid solutions are accepted.
-   - Supports deterministic SQL vacuity-row filtering (`--drop-vacuous` on `build` and `audit-grader`) and multi-world SQLite equivalence grading (`--worlds K`, default `8`, with `--tasks <jsonl>`), checking queries across randomized database populations (original + up to `K` non-vacuous, order-invariant, informative worlds).
-   - Fails closed and emits a signed `GraderSoundnessReport` JSON before a single GPU hour is spent.
-3. **External Benchmark Decontamination & Pre-Loop Gate (`decontaminate`, `gate`)**:
-   - Audits VTB v1 bundles against external evaluation sets (`NormalizedPrompt`, semantic `AstNearDuplicate`, and `MinHashNearDuplicate`), emitting signed `DecontaminationReport` artifacts (`hardground.decontam.v1`).
-   - Evaluates bundle integrity/signatures, `>= 25%` human floor, cross-split leakage ceiling, bound grader soundness digests, and clean decontamination in a single fail-closed `PreLoopGateReport` (`hardground.pre_loop_gate.v1`).
-4. **Frontier Curriculum Synthesis (`AZR` + `STP`)**:
-   - `AZR`: execution-grounded `(program_or_schema, input, output)` triplet synthesis across `Deduction`, `Abduction`, and `Induction` regimes (`python` including stateful loops, multi-table `sql` `INNER JOIN`/`GROUP BY`/`HAVING`, and `json`), with optional `--kernel-verify` against real `python3`/`sqlite3`.
-   - `STP`: normalizes heterogeneous rollout failure logs from `TRL`, `verl`, `OpenRLHF`, `Inspect`, or `Durer`, selecting across stratified `[0.2..0.4)` / `[0.4..0.6]` / `(0.6..0.8]` solve-rate frontier bands (`--max-per-band`) while enforcing the `>= 25%` human golden floor.
-5. **Open Exporters & Retention Gate**:
-   - `durer`: emits `split_manifest.json` (schema- and SHA-256-compatible with Durer's `SplitManifest`, plus `eval_cone_blake3` and optional `sealed_exam` metadata), `eval_cone.json` (frozen evaluation cone pinning), `test_slices.json` (single-use slice ledger compatible with Durer's `claim_test_slice`, rejecting cross-owner overlap while permitting same-owner resume), optional `sealed_exam.json` (`--sealed-exam`), `train_pool.jsonl`, and `test_pool.jsonl`.
-   - `verl`: emits `train.parquet`, `val.parquet`, `anchor.parquet`, and `test.parquet` via pure-Rust `parquet` + `arrow`.
-   - `trl`: emits `{train,dev,anchor,test}.jsonl` plus `dataset_infos.json` for Hugging Face `datasets` / `TRL`.
-   - `jsonl`: emits split-partitioned JSONL files plus canonical `manifest.vtb.json`.
-   - `retention` (`hardground retention`): deduplicates paired baseline/candidate eval rows by question text/ID and decides retention with an exact one-sided binomial sign test (`p_loss <= alpha`) rather than a normal approximation.
+   - Fuzzes `sql` (including constant vacuity probes and non-deterministic `random()` / time probes), `python-pytest` (including `__builtins__` tampering), `lean4` (including `@[implemented_by]`, `@[extern]`, and `partial` loop escapes), `json-regex`, and `shell` graders inside `RLIMIT`-bounded subprocesses (`RLIMIT_CPU`, `RLIMIT_FSIZE`, `RLIMIT_NOFILE`, `RLIMIT_AS`, optional `RLIMIT_NPROC`), plus `--benign` completeness probes.
+   - Bundled in-process `rusqlite` SQL vacuity filtering (`--drop-vacuous`, `check-vacuity`) and multi-world SQLite equivalence grading (`--worlds K`, default `8`, `check-worlds`) reporting `besides_columns_passed` for column-subset/reordering near misses.
+   - Multi-domain `probe_grader_vacuity` checking structural empties, constant guesses, prompt echoes, and swapped references.
+3. **Reference Quarantine, Decontamination, Pre-Loop Gate & DSSE Attestations**:
+   - Signed, content-addressed `ReferenceQuarantine` manifests (`hardground.quarantine.v1`, keyed by `sha256("{prompt}\0{reference}")[:16]`) to permanently exclude bad upstream references (`hardground quarantine {build,verify,filter}`, `build --quarantine`).
+   - External benchmark decontamination (`decontaminate`) accelerated by 32-band x 4-`u64` MinHash LSH and lazy untyped AST indexing.
+   - Unified fail-closed `gate` report (`hardground.pre_loop_gate.v1`) and offline-verifiable Ed25519-signed DSSE v1 `in-toto` Statement v1 attestation envelopes (`attest`, `verify-attestation`).
+4. **Statistical Retention & Anytime-Valid Promotion (`retention`, `promote`)**:
+   - Exact one-sided binomial sign-test paired retention with question deduplication and multi-task batteries (`--pair <task>:<base>:<cand>`), eliminating the normal approximation's 3-of-27 false veto.
+   - Paired promotion gate (`hardground promote`) combining paired z-score, exact two-sided McNemar p-value, exact one-sided mixture-betting martingale e-values (`E_H0[E] == 1.0`, optional-stopping safe), `sequential_e_process`, Stouffer z combination, KL/TV drift budgets, and retention batteries.
+5. **Preset Importers, Curriculum Synthesis & Open Exporters**:
+   - Built-in JSONL importers (`hardground import --preset {text2sql,gsm8k,mbpp,humaneval,spider}`).
+   - Execution-grounded `AZR` triplet synthesis (in-process `rusqlite` SQL and pure-Rust JSON kernel checks) and `STP` `0.2 - 0.8` frontier failure ingestion.
+   - Open exporters for `durer` (`split_manifest.json`, `eval_cone.json`, `test_slices.json`, optional `--sealed-exam`), `verl` Parquet, `trl` / Hugging Face Datasets, and `jsonl`.
+   - JSON Schemas (Draft 2020-12) published under [`schemas/`](schemas/).
+
+## Throughput
+
+Measured on Apple Silicon (`arm64`, release build, `cargo run --release -p hardground-core --example bench_scale`):
+
+| Tasks | External Benchmarks | Total Pairs | `build + leak` | `decontaminate` |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 1,000 | 1,000,000 | 585.2 ms | 16.4 ms |
+| 10,000 | 5,000 | 50,000,000 | 4,602.5 ms | 113.5 ms |
 
 ## Quickstart
 
 ### Rust CLI
 
 ```bash
-# Build and run the CLI
-cargo run -p hardground-cli -- --help
-
-# Generate an Ed25519 signing keypair
-cargo run -p hardground-cli -- keygen --out-secret sk.hex --out-public pk.hex
-
-# Build, drop vacuous SQL rows, sign, and verify a leak-free VTB v1 bundle
-cargo run -p hardground-cli -- build \
-  --train train.jsonl --test test.jsonl \
-  --bundle-id demo-v1 --task-suite python_eval \
-  --seed 7 --dev-size 100 --anchor-size 32 \
-  --drop-vacuous \
-  --signing-key sk.hex --out manifest.vtb.json
-
-cargo run -p hardground-cli -- verify --bundle manifest.vtb.json --public-key pk.hex
-
-# Fuzz a programmatic grader before training (with benign completeness check)
-cargo run -p hardground-cli -- audit-grader \
-  --kind python-pytest --cmd python3 --arg grader.py --script grader.py \
-  --benign "def solve(x): return x + 1" \
-  --signing-key sk.hex --out grader_soundness.json
-
-# Decontaminate against external benchmarks & run the unified pre-loop gate
-cargo run -p hardground-cli -- decontaminate \
-  --bundle manifest.vtb.json --benchmarks benchmarks.jsonl \
-  --signing-key sk.hex --out decontam.json
-
-cargo run -p hardground-cli -- gate \
-  --bundle manifest.vtb.json --grader-report grader_soundness.json \
-  --decontam-report decontam.json --require-decontam \
-  --public-key pk.hex --signing-key sk.hex --out pre_loop_gate.json
-
-# Export to verl Parquet, TRL, Durer (with eval_cone.json + test_slices.json + --sealed-exam), or JSONL
-cargo run -p hardground-cli -- export --bundle manifest.vtb.json --format durer --worlds 8 --out-dir ./out_durer
-cargo run -p hardground-cli -- export --bundle manifest.vtb.json --format durer --sealed-exam --slice-owner launch_v1 --out-dir ./sealed_exam
-cargo run -p hardground-cli -- export --bundle manifest.vtb.json --format verl --out-dir ./out_verl
-
-# Evaluate paired retention with deduplication and exact one-sided sign test
-cargo run -p hardground-cli -- retention --base base_eval.jsonl --cand cand_eval.jsonl --max-drop 0.05 --alpha 0.05
+hardground keygen --out-secret sk.hex --out-public pk.hex
+hardground import --preset text2sql --in raw.jsonl --source-uri hf://source --license apache-2.0 --human-verified --out train.jsonl
+hardground quarantine build --task-suite sql_eval --reason audit --keys bad_keys.txt --signing-key sk.hex --out quarantine.json
+hardground build --train train.jsonl --test test.jsonl --bundle-id demo-v1 --task-suite sql_eval --drop-vacuous --quarantine quarantine.json --quarantine-pub-key pk.hex --signing-key sk.hex --out manifest.vtb.json
+hardground inspect --bundle manifest.vtb.json
+hardground verify --bundle manifest.vtb.json --public-key pk.hex
+hardground check-vacuity --tasks test.jsonl
+hardground check-worlds --tasks test.jsonl --worlds 8
+hardground gate --bundle manifest.vtb.json --grader-report grader_soundness.json --decontam-report decontam.json --require-decontam --public-key pk.hex --signing-key sk.hex --out gate.json
+hardground attest --bundle manifest.vtb.json --gate-report gate.json --quarantine quarantine.json --signing-key sk.hex --out attest.dsse.json
+hardground verify-attestation --envelope attest.dsse.json --public-key pk.hex
+hardground promote --base base_eval.jsonl --cand cand_eval.jsonl --require-evalue --retention-pair sql:base_sql.jsonl:cand_sql.jsonl
 ```
 
-### Python (`hardground`)
+### Python (`hardground` and `hardground-py`)
+
+See [examples/quickstart_text2sql.py](examples/quickstart_text2sql.py) and [examples/quickstart_cli.sh](examples/quickstart_cli.sh) for runnable end-to-end examples executed in CI.
 
 ```python
 import hardground
 
 keys = hardground.keygen()
 clean_train, vac_report = hardground.filter_vacuous_sql(train_pool)
+quarantine = hardground.build_reference_quarantine(
+    "sql_eval", "audit", [hardground.row_key(bad["prompt"], bad["reference"])],
+    signing_key_hex=keys["secret_key_hex"],
+)
 bundle = hardground.build_bundle(
-    "demo-v1",
-    "python_eval",
-    clean_train,
-    test_pool,
+    "demo-v1", "sql_eval", clean_train, test_pool,
     config={"seed": 7, "dev_size": 100, "anchor_size": 32},
     signing_key_hex=keys["secret_key_hex"],
     drop_vacuous=True,
+    quarantine=quarantine,
+    quarantine_public_key_hex=keys["public_key_hex"],
 )
-hardground.verify_bundle(bundle, public_key_hex=keys["public_key_hex"])
-hardground.export_bundle(bundle, "durer", "./out_durer", worlds=8)
-hardground.claim_test_slice("./out_durer/test_slices.json", "python_eval", 0, 100, "run_1")
-retention = hardground.evaluate_retention("base_eval.jsonl", "cand_eval.jsonl", max_drop=0.05)
+gate = hardground.evaluate_pre_loop_gate(
+    bundle, policy={"require_bundle_signature": True, "require_grader_soundness": False},
+    public_key_hex=keys["public_key_hex"], signing_key_hex=keys["secret_key_hex"],
+)
+envelope = hardground.create_dsse_attestation(
+    bundle, gate, keys["secret_key_hex"], quarantine=quarantine,
+)
+hardground.verify_dsse_attestation(envelope, keys["public_key_hex"])
 ```
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for local build, test, `cargo-deny`, `ruff`, and zero-skip verification commands.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local build, test, `cargo-deny`, `ruff`, `mypy --strict`, and zero-skip verification commands.
 
 ## Security
 

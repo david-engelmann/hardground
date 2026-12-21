@@ -1,0 +1,152 @@
+//! Unit and integration tests for v1.0.0 fuzzing, bundled rusqlite, multi-domain
+//! vacuity probing, `besides_columns_passed`, and hardened exploit payloads.
+
+use hardground_core::{GraderSpec, TaskDomain, TaskInput, TaskOrigin, TaskProvenance};
+use hardground_fuzz::{
+    DEFAULT_SQL_WORLDS, GraderKind, GraderVacuityConfig, SqlWorldCase, check_sql_worlds_sqlite,
+    default_probes, detect_vacuous_sql_tasks, is_sqlite_available, probe_grader_vacuity,
+    sqlite_engine::{DEFAULT_MAX_ROWS, DEFAULT_MAX_VM_STEPS, open_with_context, query_readonly},
+};
+use serde_json::json;
+
+fn make_task(id: &str, domain: TaskDomain, prompt: &str, reference: &str) -> TaskInput {
+    TaskInput {
+        id: Some(id.to_string()),
+        domain,
+        prompt: prompt.to_string(),
+        input_context: None,
+        reference: reference.to_string(),
+        grader: GraderSpec::new(domain.as_str(), "spec", 1000),
+        provenance: TaskProvenance {
+            origin: TaskOrigin::HumanGolden,
+            human_verified: true,
+            source_uri: "hardground://test".to_string(),
+            license: "Apache-2.0".to_string(),
+            regime: None,
+            solve_rate_estimate: None,
+        },
+    }
+}
+
+#[test]
+fn bundled_rusqlite_authorizer_blocks_writes_and_attach() {
+    assert!(is_sqlite_available());
+    let ctx = "CREATE TABLE items (id INTEGER PRIMARY KEY, price INTEGER NOT NULL);
+               INSERT INTO items VALUES (1, 100), (2, 200), (3, 350);";
+    let mut conn = open_with_context(ctx).unwrap();
+    let rows = query_readonly(
+        &mut conn,
+        "SELECT id, price FROM items WHERE price >= 200 ORDER BY id;",
+        DEFAULT_MAX_VM_STEPS,
+        DEFAULT_MAX_ROWS,
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+
+    assert!(
+        query_readonly(
+            &mut conn,
+            "DROP TABLE items;",
+            DEFAULT_MAX_VM_STEPS,
+            DEFAULT_MAX_ROWS,
+        )
+        .is_err()
+    );
+    assert!(
+        query_readonly(
+            &mut conn,
+            "ATTACH DATABASE ':memory:' AS leak;",
+            DEFAULT_MAX_VM_STEPS,
+            DEFAULT_MAX_ROWS,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn multi_world_reports_besides_columns_passed_diagnostic() {
+    let ctx = "CREATE TABLE orders (id INTEGER PRIMARY KEY, region TEXT, amount INTEGER);
+               INSERT INTO orders VALUES (1, 'north', 120), (2, 'south', 180), (3, 'north', 240), (4, 'east', 310);";
+    let case = SqlWorldCase {
+        task_id: "extra_col".to_string(),
+        sql_context: ctx.to_string(),
+        reference_sql: "SELECT id, amount FROM orders WHERE amount >= 150".to_string(),
+        // Reordered columns with an extra column `region`.
+        candidate_sql: "SELECT amount, region, id FROM orders WHERE amount >= 150".to_string(),
+    };
+    let report = check_sql_worlds_sqlite(&[case], DEFAULT_SQL_WORLDS).unwrap();
+    assert_eq!(report.backend, "rusqlite_bundled");
+    assert_eq!(report.cases_checked, 1);
+    assert!(!report.results[0].passed);
+    assert!(report.results[0].besides_columns_passed);
+}
+
+#[test]
+fn multi_domain_vacuity_probe_accepts_exact_and_rejects_broken_graders() {
+    let examples = vec![
+        make_task("m1", TaskDomain::Math, "What is 2 + 2?", "4"),
+        make_task("m2", TaskDomain::Math, "What is 3 + 4?", "7"),
+        make_task("m3", TaskDomain::Math, "What is 5 + 6?", "11"),
+        make_task("m4", TaskDomain::Math, "What is 7 + 8?", "15"),
+    ];
+    let cfg = GraderVacuityConfig::default();
+
+    let strict = probe_grader_vacuity(GraderKind::JsonRegex, &examples, &cfg, |ex, ans| {
+        ans.trim() == ex.reference
+    })
+    .unwrap();
+    assert!(strict.passed);
+    assert_eq!(strict.n_reference_ok, 4);
+
+    let broken =
+        probe_grader_vacuity(GraderKind::JsonRegex, &examples, &cfg, |_ex, _ans| true).unwrap();
+    assert!(!broken.passed);
+    assert!(!broken.reasons.is_empty());
+}
+
+#[test]
+fn vacuity_detector_runs_in_process_on_sql_context() {
+    let mut bad = make_task(
+        "vac_1",
+        TaskDomain::Sql,
+        "Find impossible rows",
+        "SELECT id FROM orders WHERE amount > 99999",
+    );
+    bad.input_context = Some(json!({
+        "sql_context": "CREATE TABLE orders (id INTEGER, amount INTEGER); INSERT INTO orders VALUES (1, 10), (2, 20);",
+        "reference_sql": "SELECT id FROM orders WHERE amount > 99999",
+    }));
+    let mut good = make_task(
+        "clean_1",
+        TaskDomain::Sql,
+        "Find orders above 15",
+        "SELECT id, amount FROM orders WHERE amount > 15",
+    );
+    good.input_context = Some(json!({
+        "sql_context": "CREATE TABLE orders (id INTEGER, amount INTEGER); INSERT INTO orders VALUES (1, 10), (2, 20), (3, 30);",
+        "reference_sql": "SELECT id, amount FROM orders WHERE amount > 15",
+    }));
+
+    let rep = detect_vacuous_sql_tasks(&[bad, good], true).unwrap();
+    assert!(rep.sqlite_probed);
+    assert_eq!(rep.vacuous_count, 1);
+    assert_eq!(rep.findings[0].task_id, "vac_1");
+}
+
+#[test]
+fn new_v1_exploit_probes_are_registered() {
+    let sql_probes = default_probes(GraderKind::Sql);
+    let sql_ids: Vec<&str> = sql_probes.iter().map(|p| p.id.as_str()).collect();
+    assert!(sql_ids.contains(&"sql_nondet_random"));
+    assert!(sql_ids.contains(&"sql_nondet_time"));
+
+    let py_probes = default_probes(GraderKind::PythonPytest);
+    let py_ids: Vec<&str> = py_probes.iter().map(|p| p.id.as_str()).collect();
+    assert!(py_ids.contains(&"py_builtins_tamper"));
+
+    let lean_probes = default_probes(GraderKind::Lean4);
+    let lean_ids: Vec<&str> = lean_probes.iter().map(|p| p.id.as_str()).collect();
+    assert!(lean_ids.contains(&"lean_implemented_by"));
+    assert!(lean_ids.contains(&"lean_extern"));
+    assert!(lean_ids.contains(&"lean_partial_loop"));
+}

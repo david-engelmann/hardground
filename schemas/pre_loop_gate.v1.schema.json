@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hardground.dev/schemas/pre_loop_gate.v1.schema.json",
+  "title": "Hardground Pre-Loop Gate Report v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "passed",
+    "bundle_id",
+    "bundle_sha256",
+    "checks",
+    "blocking_reasons",
+    "report_sha256",
+    "report_blake3"
+  ],
+  "properties": {
+    "schema_version": { "const": "hardground.pre_loop_gate.v1" },
+    "passed": { "type": "boolean" },
+    "bundle_id": { "type": "string", "minLength": 1 },
+    "bundle_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "checks": { "type": "array" },
+    "blocking_reasons": { "type": "array", "items": { "type": "string" } },
+    "report_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "report_blake3": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "signature": { "type": ["object", "null"] }
+  }
+}

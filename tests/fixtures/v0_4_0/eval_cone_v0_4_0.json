@@ -1,0 +1,23 @@
+{
+  "schema": "hardground.eval_cone.v1",
+  "task": "compat_sql",
+  "task_settings": {
+    "anchor_size": 1,
+    "dev_size": 1,
+    "exclude_tail": 0,
+    "max_cross_split_jaccard": 0.85,
+    "min_human_golden_floor": 0.25,
+    "seed": 0
+  },
+  "grader_sources": {
+    "grader_spec:sql": "e1b07aa6f83594501d6a11be4a5b184cf778c525a927d29bbf240e3555b5f106"
+  },
+  "manifest_sha256": "84ed606968007d35a3de108a8b9229ee49b55cdeaf883ba2eff86b6b538dd8b6",
+  "test_rows_blake3": "f32228a80eb1d087fbf0ad58e21491da9c65575e3e91baf83d492cfcfc06e277",
+  "eval_config": {
+    "format": "durer",
+    "sealed_exam": false,
+    "worlds": 8
+  },
+  "eval_cone_blake3": "f1746430fe17fc53ef1fcf3eecae5b47a49aee16bce20d0df75fdb9a6ff1b0d0"
+}

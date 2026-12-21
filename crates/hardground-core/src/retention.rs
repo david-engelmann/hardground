@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,6 +19,9 @@ use crate::error::HardgroundError;
 
 /// Schema identifier for paired retention evaluation reports.
 pub const RETENTION_REPORT_SCHEMA: &str = "hardground.retention.v1";
+
+/// Schema identifier for multi-task paired retention battery reports.
+pub const RETENTION_BATTERY_SCHEMA: &str = "hardground.retention_battery.v1";
 
 /// Default maximum allowed accuracy drop before significance can trigger a veto.
 pub const DEFAULT_MAX_DROP: f64 = 0.05;
@@ -419,4 +422,57 @@ pub fn evaluate_retention_jsonl(
     let (cand_map, raw_cand_rows) =
         parse_retention_rows_jsonl(&cand_raw, &cand_path.display().to_string())?;
     evaluate_retention_pairs(&base_map, &cand_map, raw_base_rows, raw_cand_rows, config)
+}
+
+/// Multi-task paired retention battery report aggregating per-task sign-test evaluations.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RetentionBatteryReport {
+    /// Schema identifier (`hardground.retention_battery.v1`).
+    pub schema_version: String,
+    /// Whether every task in the battery passed retention.
+    #[serde(rename = "pass")]
+    pub passed: bool,
+    /// Per-task retention reports keyed by task name in sorted order.
+    pub tasks: BTreeMap<String, RetentionReport>,
+    /// Names of tasks vetoed by the retention gate (sorted).
+    pub vetoed_tasks: Vec<String>,
+}
+
+/// Evaluate paired retention across multiple `(task_name, base_jsonl, cand_jsonl)` entries.
+pub fn evaluate_retention_battery(
+    pairs: &[(String, PathBuf, PathBuf)],
+    config: &RetentionConfig,
+) -> Result<RetentionBatteryReport, HardgroundError> {
+    if pairs.is_empty() {
+        return Err(HardgroundError::InvalidInput(
+            "retention battery requires at least one task pair".to_string(),
+        ));
+    }
+    validate_config(config)?;
+    let mut tasks = BTreeMap::new();
+    for (task_name, base_path, cand_path) in pairs {
+        if task_name.trim().is_empty() {
+            return Err(HardgroundError::InvalidInput(
+                "retention battery task name must be non-empty".to_string(),
+            ));
+        }
+        let report = evaluate_retention_jsonl(base_path, cand_path, config)?;
+        if tasks.insert(task_name.clone(), report).is_some() {
+            return Err(HardgroundError::InvalidInput(format!(
+                "duplicate task name '{task_name}' in retention battery"
+            )));
+        }
+    }
+    let vetoed_tasks: Vec<String> = tasks
+        .iter()
+        .filter(|(_, r)| !r.passed)
+        .map(|(name, _)| name.clone())
+        .collect();
+    let passed = vetoed_tasks.is_empty();
+    Ok(RetentionBatteryReport {
+        schema_version: RETENTION_BATTERY_SCHEMA.to_string(),
+        passed,
+        tasks,
+        vetoed_tasks,
+    })
 }

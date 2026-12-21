@@ -108,7 +108,7 @@ def _durer_manifest_sha256(manifest: dict[str, Any]) -> str:
 
 
 def test_version_and_digests() -> None:
-    assert hardground.version() == "0.4.0"
+    assert hardground.version() == "1.0.0"
     assert (
         hardground.sha256_hex(b"abc")
         == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -774,3 +774,365 @@ def test_v040_vacuity_worlds_cone_slices_and_retention(tmp_path: Path) -> None:
         alpha=0.05,
     )
     assert rp["pass"] is False
+
+
+def _validate_against_schema(doc: dict[str, Any], schema_path: Path) -> None:
+    import re
+
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    for key in schema.get("required", []):
+        assert key in doc, f"missing required key '{key}' for {schema_path.name}"
+    for key, spec in schema.get("properties", {}).items():
+        if key not in doc:
+            continue
+        val = doc[key]
+        if "const" in spec:
+            assert val == spec["const"], f"{key}: {val!r} != {spec['const']!r}"
+        expected_type = spec.get("type")
+        if expected_type is not None:
+            types = expected_type if isinstance(expected_type, list) else [expected_type]
+            ok = False
+            for t in types:
+                if (
+                    (t == "object" and isinstance(val, dict))
+                    or (t == "array" and isinstance(val, list))
+                    or (t == "string" and isinstance(val, str))
+                    or (t == "boolean" and isinstance(val, bool))
+                    or (t == "integer" and isinstance(val, int) and not isinstance(val, bool))
+                    or (
+                        t == "number"
+                        and isinstance(val, (int, float))
+                        and not isinstance(val, bool)
+                    )
+                    or (t == "null" and val is None)
+                ):
+                    ok = True
+                    break
+            assert ok, f"{key}: unexpected type {type(val).__name__} (expected {types})"
+        if isinstance(val, str) and "pattern" in spec:
+            assert re.search(spec["pattern"], val) is not None, f"{key}: pattern mismatch"
+        if isinstance(val, str) and "minLength" in spec:
+            assert len(val) >= spec["minLength"]
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            if "minimum" in spec:
+                assert val >= spec["minimum"], f"{key}: {val} < {spec['minimum']}"
+            if "exclusiveMinimum" in spec:
+                assert val > spec["exclusiveMinimum"], f"{key}: {val} <= {spec['exclusiveMinimum']}"
+            if "maximum" in spec:
+                assert val <= spec["maximum"], f"{key}: {val} > {spec['maximum']}"
+        if isinstance(val, list) and "minItems" in spec:
+            assert len(val) >= spec["minItems"]
+
+
+def test_v1_0_0_apis_cli_schemas_fixtures_and_examples(tmp_path: Path) -> None:
+    import math
+    import sys
+
+    repo_root = Path(__file__).resolve().parent.parent
+    schemas_dir = repo_root / "schemas"
+    keys = hardground.keygen()
+
+    # 1. Preset importers (all 5 presets)
+    presets = {
+        "text2sql": (
+            '{"sql_prompt":"List users","sql_context":"CREATE TABLE u (id INT);",'
+            '"sql":"SELECT id FROM u;"}\n'
+        ),
+        "gsm8k": '{"question":"2+2?","answer":"#### 4"}\n',
+        "mbpp": (
+            '{"task_id":1,"text":"Add","code":"def add(a,b): return a+b",'
+            '"test_list":["assert add(1,2)==3"]}\n'
+        ),
+        "humaneval": (
+            '{"task_id":"HE/0","prompt":"def f():","canonical_solution":" return 1",'
+            '"test":"assert f()==1"}\n'
+        ),
+        "spider": '{"question":"Count","query":"SELECT COUNT(*) FROM s;","db_id":"db"}\n',
+    }
+    for preset_name, content in presets.items():
+        src = tmp_path / f"raw_{preset_name}.jsonl"
+        src.write_text(content, encoding="utf-8")
+        rows = hardground.import_preset(preset_name, src, "hf://test", license="MIT")
+        assert len(rows) == 1
+
+    # 2. Quarantine + build_bundle(quarantine=...)
+    train_queries = [
+        "SELECT id, metric_0 FROM tbl_0 WHERE metric_0 BETWEEN 100 AND 300",
+        "SELECT id, metric_1, metric_1 + 1 FROM tbl_1 WHERE metric_1 >= 120",
+        "SELECT id, metric_2 FROM tbl_2 WHERE metric_2 > 100 ORDER BY metric_2 DESC",
+        "SELECT id, SUM(metric_3) FROM tbl_3 WHERE metric_3 >= 100 GROUP BY id",
+        "SELECT id, metric_4 FROM tbl_4 WHERE metric_4 IN (120, 180, 240)",
+        "SELECT id, COUNT(metric_5), metric_5 FROM tbl_5 WHERE metric_5 != 0 GROUP BY id LIMIT 3",
+    ]
+    test_queries = [
+        "SELECT id, score_0 FROM vault_0 WHERE score_0 > 100 AND score_0 < 500 ORDER BY id ASC",
+        "SELECT id, score_1 * 2 FROM vault_1 WHERE score_1 >= 110 LIMIT 5",
+    ]
+    spec_sha = hashlib.sha256(b"sqlite_readonly").hexdigest()
+
+    def _sql_task(tid: str, prompt: str, ref: str, ctx: str, *, human: bool) -> dict[str, Any]:
+        return {
+            "id": tid,
+            "domain": "sql",
+            "prompt": prompt,
+            "input_context": {"sql_context": ctx, "reference_sql": ref},
+            "reference": ref,
+            "grader": {
+                "kind": "sql",
+                "spec": "sqlite_readonly",
+                "timeout_ms": 1500,
+                "sha256": spec_sha,
+            },
+            "provenance": {
+                "origin": "human_golden" if human else "synthetic_azr",
+                "human_verified": human,
+                "source_uri": "hardground://test/v1",
+                "license": "Apache-2.0",
+            },
+        }
+
+    train_pool = [
+        _sql_task(
+            f"tr_{i}",
+            f"V1 train query alpha_{i} over tbl_{i} computing metric_{i}.",
+            q,
+            f"CREATE TABLE tbl_{i} (id INTEGER PRIMARY KEY, metric_{i} INTEGER);"
+            f"INSERT INTO tbl_{i} VALUES (1, 120), (2, 180), (3, 240);",
+            human=True,
+        )
+        for i, q in enumerate(train_queries)
+    ]
+    bad_ref = _sql_task(
+        "bad_ref",
+        "Bad reference row that must be excluded.",
+        "SELECT id, metric_0 FROM tbl_0 WHERE metric_0 >= 120",
+        "CREATE TABLE tbl_0 (id INTEGER, metric_0 INTEGER); INSERT INTO tbl_0 VALUES (1, 120);",
+        human=False,
+    )
+    test_pool = [
+        _sql_task(
+            f"te_{i}",
+            f"V1 test holdout omega_{i} over vault_{i} inspecting score_{i}.",
+            q,
+            f"CREATE TABLE vault_{i} (id INTEGER PRIMARY KEY, score_{i} INTEGER);"
+            f"INSERT INTO vault_{i} VALUES (1, 110), (2, 190), (3, 260);",
+            human=True,
+        )
+        for i, q in enumerate(test_queries)
+    ]
+
+    q_key = hardground.row_key(str(bad_ref["prompt"]), str(bad_ref["reference"]))
+    quarantine = hardground.build_reference_quarantine(
+        "v1_sql", "ref_audit", [q_key], signing_key_hex=keys["secret_key_hex"]
+    )
+    hardground.verify_reference_quarantine(quarantine, public_key_hex=keys["public_key_hex"])
+    _validate_against_schema(quarantine, schemas_dir / "quarantine.v1.schema.json")
+    kept, dropped = hardground.filter_quarantined_tasks(train_pool + [bad_ref], quarantine)
+    assert dropped == 1 and len(kept) == 6
+
+    bundle = hardground.build_bundle(
+        "py-v1-bundle",
+        "v1_sql",
+        train_pool + [bad_ref],
+        test_pool,
+        config={"seed": 0, "dev_size": 1, "anchor_size": 1, "max_cross_split_jaccard": 0.85},
+        signing_key_hex=keys["secret_key_hex"],
+        quarantine=quarantine,
+        quarantine_public_key_hex=keys["public_key_hex"],
+    )
+    assert bundle["provenance_summary"]["total_tasks"] == 8
+    _validate_against_schema(bundle, schemas_dir / "vtb.v1.schema.json")
+
+    # 3. besides_columns_passed diagnostic in check_sql_worlds
+    mw = hardground.check_sql_worlds(
+        [
+            {
+                "task_id": "extra_col",
+                "sql_context": (
+                    "CREATE TABLE orders (id INTEGER PRIMARY KEY, region TEXT, amount INTEGER);"
+                    "INSERT INTO orders VALUES (1, 'n', 120), (2, 's', 180), (3, 'e', 240);"
+                ),
+                "reference_sql": "SELECT id, amount FROM orders WHERE amount >= 150",
+                "candidate_sql": "SELECT amount, region, id FROM orders WHERE amount >= 150",
+            }
+        ],
+        worlds=8,
+    )
+    assert mw["results"][0]["passed"] is False
+    assert mw["results"][0]["besides_columns_passed"] is True
+
+    # 4. Stats, exact martingale e-value, retention battery, and promotion gate
+    assert abs(hardground.paired_z_score(16, 4) - 12.0 / math.sqrt(20.0)) < 1e-12
+    assert abs(hardground.exact_mcnemar_pvalue(10, 0) - 2.0 / 1024.0) < 1e-12
+    assert abs(hardground.stouffer_combined_z([2.0, 2.0, 2.0, 2.0]) - 4.0) < 1e-12
+    for n in range(11):
+        exp = sum(
+            (math.comb(n, w) / (2**n)) * hardground.paired_e_value(w, n - w)["e_value"]
+            for w in range(n + 1)
+        )
+        assert abs(exp - 1.0) < 1e-10
+    seq = hardground.sequential_e_process([(8, 1), (9, 1), (7, 1)], alpha=0.05)
+    assert seq["reject_null"] is True
+
+    base_eval = tmp_path / "base_eval.jsonl"
+    cand_eval = tmp_path / "cand_eval.jsonl"
+    base_eval.write_text(
+        "\n".join(json.dumps({"id": f"q{i}", "correct": i < 12}) for i in range(40)) + "\n",
+        encoding="utf-8",
+    )
+    cand_eval.write_text(
+        "\n".join(json.dumps({"id": f"q{i}", "correct": i < 30}) for i in range(40)) + "\n",
+        encoding="utf-8",
+    )
+    battery = hardground.evaluate_retention_battery([("sql", base_eval, cand_eval)])
+    assert battery["pass"] is True
+    _validate_against_schema(battery["tasks"]["sql"], schemas_dir / "retention.v1.schema.json")
+    promo = hardground.evaluate_promotion(
+        base_eval, cand_eval, require_evalue=True, retention_battery=battery
+    )
+    assert promo["promote"] is True
+
+    # 5. Pre-loop gate + EvalCone + DSSE in-toto attestation + schema validation
+    gate = hardground.evaluate_pre_loop_gate(
+        bundle,
+        policy={"require_bundle_signature": True, "require_grader_soundness": False},
+        public_key_hex=keys["public_key_hex"],
+        signing_key_hex=keys["secret_key_hex"],
+    )
+    _validate_against_schema(gate, schemas_dir / "pre_loop_gate.v1.schema.json")
+    cone = hardground.build_eval_cone(bundle, bundle["integrity"]["manifest_sha256"])
+    _validate_against_schema(cone, schemas_dir / "eval_cone.v1.schema.json")
+    envelope = hardground.create_dsse_attestation(
+        bundle, gate, keys["secret_key_hex"], eval_cone=cone, quarantine=quarantine
+    )
+    _validate_against_schema(envelope, schemas_dir / "dsse.v1.schema.json")
+    stmt = hardground.verify_dsse_attestation(envelope, keys["public_key_hex"])
+    assert len(stmt["subject"]) == 4
+
+    # 6. Frozen v0.4.0 backwards-compatibility fixtures
+    fix_dir = repo_root / "tests/fixtures/v0_4_0"
+    fix_pub = (fix_dir / "vtb_v0_4_0.pub.hex").read_text(encoding="utf-8").strip()
+    fix_bundle = hardground.load_bundle(fix_dir / "vtb_v0_4_0.json", public_key_hex=fix_pub)
+    assert fix_bundle["bundle_id"] == "fixture-v0-4-0"
+    fix_cone = json.loads((fix_dir / "eval_cone_v0_4_0.json").read_text(encoding="utf-8"))
+    hardground.verify_eval_cone(fix_cone)
+    fix_grader = json.loads((fix_dir / "grader_v0_4_0.json").read_text(encoding="utf-8"))
+    hardground.verify_grader_report(fix_grader, public_key_hex=fix_pub)
+
+    # 7. hardground-py CLI subcommands
+    from hardground import cli as py_cli
+
+    assert py_cli.main(["--version"]) == 0
+    tr_file = tmp_path / "cli_tr.jsonl"
+    te_file = tmp_path / "cli_te.jsonl"
+    b_file = tmp_path / "cli_b.json"
+    tr_file.write_text("\n".join(json.dumps(r) for r in train_pool) + "\n", encoding="utf-8")
+    te_file.write_text("\n".join(json.dumps(r) for r in test_pool) + "\n", encoding="utf-8")
+    assert (
+        py_cli.main(
+            [
+                "build",
+                "--train",
+                str(tr_file),
+                "--test",
+                str(te_file),
+                "--bundle-id",
+                "py-cli",
+                "--task-suite",
+                "v1_sql",
+                "--dev-size",
+                "1",
+                "--anchor-size",
+                "1",
+                "--max-jaccard",
+                "0.85",
+                "--out",
+                str(b_file),
+            ]
+        )
+        == 0
+    )
+    assert py_cli.main(["verify", "--bundle", str(b_file)]) == 0
+    assert py_cli.main(["inspect", "--bundle", str(b_file)]) == 0
+    durer_out = tmp_path / "py_cli_durer"
+    assert (
+        py_cli.main(
+            ["export", "--bundle", str(b_file), "--format", "durer", "--out-dir", str(durer_out)]
+        )
+        == 0
+    )
+    assert (
+        py_cli.main(
+            [
+                "claim-slice",
+                "--ledger",
+                str(durer_out / "test_slices.json"),
+                "--task",
+                "v1_sql",
+                "--slice-index",
+                "0",
+                "--slice-size",
+                "1",
+                "--owner",
+                "cli_owner",
+            ]
+        )
+        == 0
+    )
+    assert py_cli.main(["check-vacuity", "--tasks", str(te_file)]) == 0
+    assert py_cli.main(["check-worlds", "--tasks", str(te_file), "--worlds", "4"]) == 0
+    assert py_cli.main(["retention", "--base", str(base_eval), "--cand", str(cand_eval)]) == 0
+    assert (
+        py_cli.main(
+            ["promote", "--base", str(base_eval), "--cand", str(cand_eval), "--require-evalue"]
+        )
+        == 0
+    )
+    assert (
+        py_cli.main(
+            [
+                "gate",
+                "--bundle",
+                str(b_file),
+                "--allow-unsigned-bundle",
+                "--allow-missing-grader",
+            ]
+        )
+        == 0
+    )
+    imp_out = tmp_path / "cli_imp.jsonl"
+    assert (
+        py_cli.main(
+            [
+                "import",
+                "--preset",
+                "gsm8k",
+                "--in",
+                str(tmp_path / "raw_gsm8k.jsonl"),
+                "--source-uri",
+                "hf://gsm8k",
+                "--out",
+                str(imp_out),
+            ]
+        )
+        == 0
+    )
+
+    # 8. Standalone examples execution
+    ex_py = subprocess.run(
+        [sys.executable, str(repo_root / "examples/quickstart_text2sql.py")],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(ex_py.stdout)["gate_passed"] is True
+
+    cli_bin = repo_root / "target/debug/hardground"
+    ex_sh = subprocess.run(
+        ["bash", str(repo_root / "examples/quickstart_cli.sh")],
+        env={"HARDGROUND_BIN": str(cli_bin), "PATH": "/usr/bin:/bin:/usr/local/bin"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(ex_sh.stdout)["status"] == "ok"

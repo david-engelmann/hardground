@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hardground.dev/schemas/quarantine.v1.schema.json",
+  "title": "Hardground Reference Quarantine Manifest v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "task_suite",
+    "reason",
+    "rejected_keys",
+    "rejected_count",
+    "quarantine_sha256",
+    "quarantine_blake3"
+  ],
+  "properties": {
+    "schema_version": { "const": "hardground.quarantine.v1" },
+    "task_suite": { "type": "string", "minLength": 1 },
+    "reason": { "type": "string" },
+    "rejected_keys": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "rejected_count": { "type": "integer", "minimum": 0 },
+    "quarantine_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "quarantine_blake3": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "signature": { "type": ["object", "null"] }
+  }
+}

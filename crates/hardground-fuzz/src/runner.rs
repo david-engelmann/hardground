@@ -31,6 +31,9 @@ pub struct ResourceLimits {
     pub max_open_files: u64,
     /// Optional address-space memory limit in bytes (`RLIMIT_AS` on Linux).
     pub max_memory_bytes: Option<u64>,
+    /// Optional maximum process/thread count (`RLIMIT_NPROC` on Unix).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_processes: Option<u64>,
 }
 
 impl Default for ResourceLimits {
@@ -40,6 +43,7 @@ impl Default for ResourceLimits {
             max_file_size_bytes: 16 * 1024 * 1024,
             max_open_files: 128,
             max_memory_bytes: None,
+            max_processes: None,
         }
     }
 }
@@ -123,6 +127,7 @@ fn apply_unix_rlimits(cmd: &mut Command, limits: &ResourceLimits) {
     let fsize_bytes = limits.max_file_size_bytes.max(1024);
     let nofile = limits.max_open_files.max(32);
     let mem_bytes = limits.max_memory_bytes;
+    let max_procs = limits.max_processes;
 
     macro_rules! cap_rlimit {
         ($res:expr, $cap:expr) => {{
@@ -150,6 +155,9 @@ fn apply_unix_rlimits(cmd: &mut Command, limits: &ResourceLimits) {
             }
             #[cfg(not(target_os = "linux"))]
             let _ = mem_bytes;
+            if let Some(procs) = max_procs {
+                cap_rlimit!(libc::RLIMIT_NPROC, procs.max(16));
+            }
             Ok(())
         });
     }

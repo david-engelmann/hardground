@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hardground.dev/schemas/vtb.v1.schema.json",
+  "title": "Hardground VTB v1 Bundle",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "bundle_id",
+    "task_suite",
+    "created_at",
+    "split_config",
+    "provenance_summary",
+    "leakage_report",
+    "splits",
+    "tasks",
+    "integrity"
+  ],
+  "properties": {
+    "schema_version": { "const": "vtb.v1" },
+    "bundle_id": { "type": "string", "minLength": 1 },
+    "task_suite": { "type": "string", "minLength": 1 },
+    "created_at": { "type": "string" },
+    "split_config": { "type": "object" },
+    "provenance_summary": {
+      "type": "object",
+      "required": ["total_tasks", "human_golden_count", "human_golden_ratio", "min_human_golden_floor"],
+      "properties": {
+        "total_tasks": { "type": "integer", "minimum": 1 },
+        "human_golden_count": { "type": "integer", "minimum": 0 },
+        "human_golden_ratio": { "type": "number", "minimum": 0.25, "maximum": 1.0 },
+        "min_human_golden_floor": { "type": "number", "minimum": 0.25, "maximum": 1.0 }
+      }
+    },
+    "leakage_report": {
+      "type": "object",
+      "required": ["passed", "exact_collisions", "minhash_near_duplicates", "ast_near_duplicates", "observed_max_jaccard", "violations"],
+      "properties": {
+        "passed": { "type": "boolean" },
+        "exact_collisions": { "type": "integer", "minimum": 0 },
+        "minhash_near_duplicates": { "type": "integer", "minimum": 0 },
+        "ast_near_duplicates": { "type": "integer", "minimum": 0 },
+        "observed_max_jaccard": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "violations": { "type": "array" }
+      }
+    },
+    "splits": { "type": "object" },
+    "tasks": { "type": "array" },
+    "integrity": {
+      "type": "object",
+      "required": ["manifest_sha256", "manifest_blake3", "tasks_merkle_blake3"],
+      "properties": {
+        "manifest_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "manifest_blake3": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "tasks_merkle_blake3": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "signature": { "type": ["object", "null"] }
+  }
+}

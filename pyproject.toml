@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "hardground"
-version = "0.4.0"
+version = "1.0.0"
 description = "Standalone pre-loop verifiable task, leak-free split manifest, anti-hack grader fuzzing, and frontier curriculum factory for RLVR and agentic eval"
 readme = "README.md"
 license = "Apache-2.0"
@@ -23,7 +23,7 @@ keywords = [
     "benchmarks",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: Apache Software License",
@@ -50,6 +50,7 @@ hardground-py = "hardground.cli:main"
 dev = [
     "pytest>=8.0",
     "ruff>=0.7",
+    "mypy>=1.12",
     "maturin>=1.8,<2.0",
     "pyarrow>=18.0",
 ]
@@ -59,7 +60,7 @@ manifest-path = "crates/hardground-py/Cargo.toml"
 module-name = "hardground._native"
 python-source = "python"
 features = ["pyo3/extension-module"]
-include = ["python/hardground/py.typed", "LICENSE"]
+include = ["python/hardground/py.typed", "python/hardground/_native.pyi", "LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -71,3 +72,12 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["pyarrow", "pyarrow.*", "datasets", "datasets.*"]
+ignore_missing_imports = true

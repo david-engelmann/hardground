@@ -154,3 +154,159 @@ def evaluate_retention_pairs(
         z_loss,
     )
     return dict(json.loads(raw))
+
+
+def evaluate_retention_battery(
+    pairs: Sequence[tuple[str, str | Path, str | Path]],
+    *,
+    max_drop: float = 0.05,
+    alpha: float | None = None,
+    z_loss: float | None = None,
+) -> dict[str, Any]:
+    """Evaluate paired retention across multiple `(task, base_jsonl, cand_jsonl)` entries."""
+    raw = _native.evaluate_retention_battery_json(
+        [(t, str(b), str(c)) for t, b, c in pairs],
+        max_drop,
+        alpha,
+        z_loss,
+    )
+    return dict(json.loads(raw))
+
+
+def row_key(prompt: str, reference: str) -> str:
+    """Compute the reorder-invariant content key `sha256('{prompt}\\0{reference}')[:16]`."""
+    return str(_native.row_key(prompt, reference))
+
+
+def build_reference_quarantine(
+    task_suite: str,
+    reason: str,
+    rejected_keys: Sequence[str],
+    *,
+    signing_key_hex: str | None = None,
+) -> dict[str, Any]:
+    """Build and optionally Ed25519-sign a `ReferenceQuarantine` manifest."""
+    raw = _native.build_reference_quarantine_json(
+        task_suite,
+        reason,
+        list(rejected_keys),
+        signing_key_hex,
+    )
+    return dict(json.loads(raw))
+
+
+def verify_reference_quarantine(
+    quarantine: dict[str, Any], *, public_key_hex: str | None = None
+) -> None:
+    """Verify digests, counts, and optional Ed25519 signature of a quarantine manifest."""
+    _native.verify_reference_quarantine_json(json.dumps(quarantine), public_key_hex)
+
+
+def filter_quarantined_tasks(
+    tasks: Sequence[dict[str, Any]], quarantine: dict[str, Any]
+) -> tuple[list[dict[str, Any]], int]:
+    """Exclude tasks matching `quarantine.rejected_keys`, returning `(kept, dropped_count)`."""
+    raw = _native.filter_quarantined_tasks_json(json.dumps(list(tasks)), json.dumps(quarantine))
+    data = json.loads(raw)
+    return list(data["tasks"]), int(data["dropped"])
+
+
+def paired_z_score(wins: int, losses: int) -> float:
+    """Compute paired discordant z-score `(wins - losses) / sqrt(wins + losses)`."""
+    return float(_native.paired_z_score(wins, losses))
+
+
+def exact_mcnemar_pvalue(wins: int, losses: int) -> float:
+    """Compute exact two-sided McNemar p-value over discordant `(wins, losses)`."""
+    return float(_native.exact_mcnemar_pvalue(wins, losses))
+
+
+def stouffer_combined_z(zs: Sequence[float]) -> float:
+    """Combine independent z-scores with Stouffer's unweighted formula."""
+    return float(_native.stouffer_combined_z(list(zs)))
+
+
+def paired_e_value(
+    discordant_gain: int, discordant_loss: int, *, alpha: float = 0.01
+) -> dict[str, Any]:
+    """Compute exact one-sided mixture-betting martingale e-value."""
+    raw = _native.paired_e_value_json(discordant_gain, discordant_loss, alpha)
+    return dict(json.loads(raw))
+
+
+def sequential_e_process(
+    rounds: Sequence[tuple[int, int]], *, alpha: float = 0.01
+) -> dict[str, Any]:
+    """Accumulate sequential martingale e-values across ordered `(wins, losses)` rounds."""
+    raw = _native.sequential_e_process_json(list(rounds), alpha)
+    return dict(json.loads(raw))
+
+
+def evaluate_promotion(
+    base_eval_jsonl: str | Path,
+    cand_eval_jsonl: str | Path,
+    *,
+    min_n: int = 30,
+    z_threshold: float = 2.0,
+    require_evalue: bool = False,
+    evalue_alpha: float = 0.01,
+    anchor_kl: float | None = None,
+    kl_budget: float | None = 0.003362,
+    total_variation: float | None = None,
+    tv_cap: float | None = None,
+    retention_battery: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Evaluate paired promotion gate (z-score, McNemar, e-value, KL/TV, retention)."""
+    raw = _native.evaluate_promotion_jsonl_json(
+        str(base_eval_jsonl),
+        str(cand_eval_jsonl),
+        min_n,
+        z_threshold,
+        require_evalue,
+        evalue_alpha,
+        anchor_kl,
+        kl_budget,
+        total_variation,
+        tv_cap,
+        json.dumps(retention_battery) if retention_battery is not None else None,
+    )
+    return dict(json.loads(raw))
+
+
+def create_dsse_attestation(
+    bundle: dict[str, Any],
+    gate_report: dict[str, Any],
+    signing_key_hex: str,
+    *,
+    eval_cone: dict[str, Any] | None = None,
+    quarantine: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Create an Ed25519-signed DSSE `in-toto` attestation envelope."""
+    raw = _native.create_dsse_attestation_json(
+        json.dumps(bundle),
+        json.dumps(gate_report),
+        signing_key_hex,
+        json.dumps(eval_cone) if eval_cone is not None else None,
+        json.dumps(quarantine) if quarantine is not None else None,
+    )
+    return dict(json.loads(raw))
+
+
+def verify_dsse_attestation(envelope: dict[str, Any], public_key_hex: str) -> dict[str, Any]:
+    """Verify a DSSE `in-toto` envelope and return the decoded Statement v1 payload."""
+    raw = _native.verify_dsse_attestation_json(json.dumps(envelope), public_key_hex)
+    return dict(json.loads(raw))
+
+
+def import_preset(
+    preset: str,
+    path: str | Path,
+    source_uri: str,
+    *,
+    license: str = "unknown",
+    human_verified: bool = False,
+) -> list[dict[str, Any]]:
+    """Convert a public dataset JSONL preset into normalized `TaskInput` dicts."""
+    raw_text = Path(path).read_text(encoding="utf-8")
+    raw = _native.import_preset_jsonl(preset, raw_text, source_uri, license, human_verified)
+    return list(json.loads(raw))

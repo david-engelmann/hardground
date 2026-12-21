@@ -1,22 +1,36 @@
-//! Multi-world SQLite verification (`--worlds K`, default 8).
+//! Multi-world SQLite verification (`--worlds K`, default 8) backed by bundled `rusqlite`.
 //!
 //! Mirrors Durer's `durer/tasks/sql_worlds.py` (PR-054): grades a candidate SQL query on
 //! the original database plus up to `K` randomized worlds keeping the same schema and
 //! refilling every table from column values, near misses, and reference query literals.
 //! A world is retained only when the reference query yields a well-defined (insertion-order
 //! invariant), non-vacuous, and distinct answer relative to prior worlds.
+//!
+//! Also reports `besides_columns_passed`, checking whether a single consistent projection
+//! or reordering of candidate columns matches the reference across every checked world.
 
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::collections::{BTreeMap, HashSet};
 
-use hardground_core::{HardgroundError, TaskDomain, TaskInput};
+use hardground_core::{HardgroundError, TaskDomain, TaskInput, sha256_hex, splitmix64};
+use rayon::prelude::*;
+use regex::Regex;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::sqlite_engine::{
+    DEFAULT_MAX_ROWS, DEFAULT_MAX_VM_STEPS, insert_rows_ignore, open_with_context, query_readonly,
+    quote_ident, value_ref_to_json,
+};
 use crate::vacuity::is_vacuous_sql_rows;
 
 /// Default number of extra randomized SQLite worlds generated per query.
 pub const DEFAULT_SQL_WORLDS: usize = 8;
+
+const ATTEMPTS_PER_WORLD: usize = 4;
+const MIN_ROWS: usize = 4;
+const MAX_ROWS: usize = 14;
+const MAX_COLUMN_CHOICES: usize = 1_000;
 
 /// One SQL equivalence check item evaluated across original + `K` extra worlds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +58,9 @@ pub struct SqlWorldCheckResult {
     pub worlds_matched: usize,
     /// True iff `worlds_checked > 0` and candidate matched every evaluated world.
     pub passed: bool,
+    /// Diagnostic: true iff a single consistent column subset/order matches all worlds.
+    #[serde(default)]
+    pub besides_columns_passed: bool,
     /// Human-readable diagnostic summary.
     pub detail: String,
 }
@@ -53,7 +70,7 @@ pub struct SqlWorldCheckResult {
 pub struct MultiWorldSummary {
     /// Extra randomized worlds requested per task.
     pub worlds_requested: usize,
-    /// Verification backend (`sqlite3_python` or `pure_in_memory`).
+    /// Verification backend (`rusqlite_bundled` or `pure_in_memory`).
     pub backend: String,
     /// Number of cases verified.
     pub cases_checked: usize,
@@ -68,7 +85,7 @@ pub struct MultiWorldSummary {
 pub struct MultiWorldReport {
     /// Extra randomized worlds requested per task.
     pub worlds_requested: usize,
-    /// Verification backend (`sqlite3_python` or `pure_in_memory`).
+    /// Verification backend (`rusqlite_bundled` or `pure_in_memory`).
     pub backend: String,
     /// Number of cases verified.
     pub cases_checked: usize,
@@ -136,20 +153,12 @@ pub fn sql_rows_equivalent(
     normalize_sql_rows(ref_rows, ordered) == normalize_sql_rows(cand_rows, ordered)
 }
 
-/// Return true when `python3` with stdlib `sqlite3` is available on `PATH`.
+/// Return true when bundled SQLite is available (always true with `rusqlite` bundled).
 pub fn is_sqlite_python_available() -> bool {
-    Command::new("python3")
-        .args(["-I", "-c", "import sqlite3"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    true
 }
 
 /// Pure in-process multi-world equivalence check over caller-supplied materialized world outputs.
-///
-/// Enforces Durer's world admission rules: each extra world must be non-vacuous and distinct
-/// from prior worlds; candidate must match the original world and every retained extra world.
 pub fn check_sql_worlds_pure(
     task_id: &str,
     ordered: bool,
@@ -167,6 +176,8 @@ pub fn check_sql_worlds_pure(
     let mut seen_answers: Vec<Vec<Vec<Value>>> = Vec::new();
     let mut checked = 0usize;
     let mut matched = 0usize;
+    let mut retained_refs = Vec::new();
+    let mut retained_cands = Vec::new();
 
     for (idx, (ref_rows, cand_rows)) in ref_worlds.iter().zip(cand_worlds.iter()).enumerate() {
         let ref_norm = normalize_sql_rows(ref_rows, ordered);
@@ -184,15 +195,23 @@ pub fn check_sql_worlds_pure(
         if cand_norm == ref_norm {
             matched += 1;
         }
+        retained_refs.push(ref_norm);
+        retained_cands.push(cand_norm);
     }
 
     let passed = checked > 0 && matched == checked;
+    let besides_columns_passed = if passed {
+        true
+    } else {
+        matches_besides_columns(&retained_refs, &retained_cands, ordered)
+    };
     Ok(SqlWorldCheckResult {
         task_id: task_id.to_string(),
         worlds_requested,
         worlds_checked: checked,
         worlds_matched: matched,
         passed,
+        besides_columns_passed,
         detail: if passed {
             format!("matched {matched}/{checked} worlds")
         } else {
@@ -244,8 +263,496 @@ pub fn cases_from_tasks(tasks: &[TaskInput]) -> Vec<SqlWorldCase> {
     out
 }
 
+struct TableData {
+    columns: Vec<String>,
+    types: Vec<String>,
+    rows: Vec<Vec<Value>>,
+}
+
+fn read_tables(conn: &Connection) -> Result<BTreeMap<String, TableData>, HardgroundError> {
+    let mut stmt = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .map_err(|e| HardgroundError::InvalidInput(format!("sqlite_master read failed: {e}")))?;
+    let names: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| HardgroundError::InvalidInput(format!("table list failed: {e}")))?
+        .filter_map(Result::ok)
+        .collect();
+
+    let mut out = BTreeMap::new();
+    for name in names {
+        let qname = quote_ident(&name);
+        let mut p_stmt = conn
+            .prepare(&format!("PRAGMA table_info({qname})"))
+            .map_err(|e| HardgroundError::InvalidInput(format!("PRAGMA failed: {e}")))?;
+        let mut columns = Vec::new();
+        let mut types = Vec::new();
+        let mut p_rows = p_stmt
+            .query([])
+            .map_err(|e| HardgroundError::InvalidInput(format!("PRAGMA query failed: {e}")))?;
+        while let Some(r) = p_rows
+            .next()
+            .map_err(|e| HardgroundError::InvalidInput(format!("PRAGMA step failed: {e}")))?
+        {
+            columns.push(r.get::<_, String>(1).unwrap_or_default());
+            types.push(r.get::<_, String>(2).unwrap_or_default());
+        }
+
+        let mut d_stmt = conn
+            .prepare(&format!("SELECT * FROM {qname}"))
+            .map_err(|e| HardgroundError::InvalidInput(format!("table scan failed: {e}")))?;
+        let col_count = columns.len();
+        let mut rows = Vec::new();
+        let mut d_rows = d_stmt
+            .query([])
+            .map_err(|e| HardgroundError::InvalidInput(format!("table scan query failed: {e}")))?;
+        while let Some(r) = d_rows
+            .next()
+            .map_err(|e| HardgroundError::InvalidInput(format!("table scan step failed: {e}")))?
+        {
+            let mut row = Vec::with_capacity(col_count);
+            for c in 0..col_count {
+                let v = r.get_ref(c).map_err(|e| {
+                    HardgroundError::InvalidInput(format!("table column read failed: {e}"))
+                })?;
+                row.push(value_ref_to_json(v));
+            }
+            rows.push(row);
+        }
+        out.insert(
+            name,
+            TableData {
+                columns,
+                types,
+                rows,
+            },
+        );
+    }
+    Ok(out)
+}
+
+fn is_id_column(col: &str) -> bool {
+    let lower = col.to_ascii_lowercase();
+    lower == "id" || lower.ends_with("_id")
+}
+
+fn is_iso_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
+}
+
+fn near_misses(values: &[Value], rng: &mut u64) -> Vec<Value> {
+    const SUFFIXES: [char; 5] = ['A', 'B', 'C', 'D', 'E'];
+    let mut out = Vec::new();
+    for v in values {
+        match v {
+            Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    let bump = ((splitmix64(rng) % 8) as i64) + 2;
+                    out.push(Value::from(i.saturating_sub(1)));
+                    out.push(Value::from(i.saturating_add(1)));
+                    out.push(Value::from(i.saturating_add(bump)));
+                } else if let Some(f) = n.as_f64() {
+                    let scale = 0.5 + ((splitmix64(rng) % 100) as f64) / 100.0;
+                    out.push(Value::from(f - 1.0));
+                    out.push(Value::from(f + 1.0));
+                    out.push(Value::from(((f * scale) * 100.0).round() / 100.0));
+                }
+            }
+            Value::String(s) if is_iso_date(s) => {
+                let year: i32 = s[0..4].parse().unwrap_or(2024);
+                let month: u32 = s[5..7].parse().unwrap_or(1);
+                out.push(Value::String(format!("{}{}", year - 1, &s[4..])));
+                out.push(Value::String(format!("{}{}", year + 1, &s[4..])));
+                out.push(Value::String(format!("{year}-{:02}-15", (month % 12) + 1)));
+            }
+            Value::String(s) if !s.is_empty() => {
+                let ch = SUFFIXES[(splitmix64(rng) as usize) % SUFFIXES.len()];
+                out.push(Value::String(format!("{s} {ch}")));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn push_unique(vec: &mut Vec<Value>, val: Value) {
+    if !vec.contains(&val) {
+        vec.push(val);
+    }
+}
+
+fn build_column_pools(
+    tables: &BTreeMap<String, TableData>,
+    ref_sql: &str,
+    rng: &mut u64,
+) -> BTreeMap<(String, String), Vec<Value>> {
+    let string_re = Regex::new(r"'((?:[^']|'')*)'").expect("valid string regex");
+    let number_re = Regex::new(r"-?\d+(?:\.\d+)?").expect("valid number regex");
+
+    let strings: Vec<Value> = string_re
+        .captures_iter(ref_sql)
+        .filter_map(|c| {
+            c.get(1)
+                .map(|m| Value::String(m.as_str().replace("''", "'")))
+        })
+        .collect();
+    let stripped = string_re.replace_all(ref_sql, "''");
+    let numbers: Vec<Value> = number_re
+        .find_iter(&stripped)
+        .filter_map(|m| {
+            let s = m.as_str();
+            if s.contains('.') {
+                s.parse::<f64>().ok().map(Value::from)
+            } else {
+                s.parse::<i64>().ok().map(Value::from)
+            }
+        })
+        .collect();
+
+    let mut pools = BTreeMap::new();
+    let mut shared_ids: Vec<Value> = Vec::new();
+    for (table, data) in tables {
+        for (c, col) in data.columns.iter().enumerate() {
+            let mut seen = Vec::new();
+            for row in &data.rows {
+                if let Some(cell) = row.get(c)
+                    && !cell.is_null()
+                {
+                    push_unique(&mut seen, cell.clone());
+                }
+            }
+            let numeric = if !seen.is_empty() {
+                seen.iter().all(Value::is_number)
+            } else {
+                let t_up = data.types[c].to_ascii_uppercase();
+                ["INT", "REAL", "NUM", "DEC", "FLO", "DOU"]
+                    .iter()
+                    .any(|kw| t_up.contains(kw))
+            };
+            let literals = if numeric { &numbers } else { &strings };
+            let base: Vec<Value> = if !seen.is_empty() {
+                seen
+            } else if !literals.is_empty() {
+                literals.clone()
+            } else if numeric {
+                vec![Value::from(1), Value::from(2), Value::from(3)]
+            } else {
+                vec![
+                    Value::String("alpha".to_string()),
+                    Value::String("beta".to_string()),
+                ]
+            };
+            let mut pool = base.clone();
+            pool.extend(near_misses(&base, rng));
+            pool.extend(literals.iter().cloned());
+            pool.extend(near_misses(literals, rng));
+            if is_id_column(col) {
+                for id in &base {
+                    push_unique(&mut shared_ids, id.clone());
+                }
+            }
+            pools.insert((table.clone(), col.clone()), pool);
+        }
+    }
+
+    if !shared_ids.is_empty() {
+        let mut id_pool = shared_ids.clone();
+        if let Some(last) = shared_ids.last() {
+            let nm = near_misses(std::slice::from_ref(last), rng);
+            if let Some(dangling) = nm.get(1) {
+                push_unique(&mut id_pool, dangling.clone());
+            }
+        }
+        for ((_t, col), pool) in &mut pools {
+            if is_id_column(col) {
+                *pool = id_pool.clone();
+            }
+        }
+    }
+
+    pools
+}
+
+fn draw_tables(
+    tables: &BTreeMap<String, TableData>,
+    pools: &BTreeMap<(String, String), Vec<Value>>,
+    rng: &mut u64,
+) -> BTreeMap<String, Vec<Vec<Value>>> {
+    let mut filled = BTreeMap::new();
+    for (table, data) in tables {
+        let n = MIN_ROWS + ((splitmix64(rng) as usize) % (MAX_ROWS - MIN_ROWS + 1));
+        let mut drawn = Vec::with_capacity(n);
+        for _ in 0..n {
+            let seed_row = if !data.rows.is_empty() && splitmix64(rng).is_multiple_of(2) {
+                Some(&data.rows[(splitmix64(rng) as usize) % data.rows.len()])
+            } else {
+                None
+            };
+            let mut row = Vec::with_capacity(data.columns.len());
+            for (c, col) in data.columns.iter().enumerate() {
+                let keep_seed = seed_row.is_some() && (splitmix64(rng) % 10) < 6;
+                if keep_seed && let Some(sr) = seed_row {
+                    row.push(sr[c].clone());
+                } else {
+                    let pool = &pools[&(table.clone(), col.clone())];
+                    let pick = (splitmix64(rng) as usize) % pool.len();
+                    row.push(pool[pick].clone());
+                }
+            }
+            drawn.push(row);
+        }
+        filled.insert(table.clone(), drawn);
+    }
+    filled
+}
+
+fn col_multiset(rows: &[Vec<Value>], col: usize) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for row in rows {
+        let key = serde_json::to_string(&row[col]).unwrap_or_default();
+        *counts.entry(key).or_insert(0) += 1;
+    }
+    counts
+}
+
+fn matches_besides_columns(
+    ref_worlds: &[Vec<Vec<Value>>],
+    cand_worlds: &[Vec<Vec<Value>>],
+    ordered: bool,
+) -> bool {
+    let mut choices: Option<Vec<Vec<usize>>> = None;
+    for (expected, given) in ref_worlds.iter().zip(cand_worlds.iter()) {
+        if expected.is_empty() != given.is_empty() {
+            return false;
+        }
+        if expected.is_empty() {
+            continue;
+        }
+        if expected.len() != given.len() {
+            return false;
+        }
+        if choices.is_none() {
+            let wanted_cols = expected[0].len();
+            let found_cols = given[0].len();
+            if found_cols < wanted_cols {
+                return false;
+            }
+            let options: Vec<Vec<usize>> = (0..wanted_cols)
+                .map(|wc| {
+                    let w_set = col_multiset(expected, wc);
+                    (0..found_cols)
+                        .filter(|&fc| col_multiset(given, fc) == w_set)
+                        .collect()
+                })
+                .collect();
+            if options.iter().any(Vec::is_empty) {
+                return false;
+            }
+            let mut picks: Vec<Vec<usize>> = vec![Vec::new()];
+            for opt in &options {
+                let mut next = Vec::new();
+                for prefix in &picks {
+                    for &idx in opt {
+                        if !prefix.contains(&idx) {
+                            let mut cand = prefix.clone();
+                            cand.push(idx);
+                            next.push(cand);
+                            if next.len() >= MAX_COLUMN_CHOICES {
+                                break;
+                            }
+                        }
+                    }
+                    if next.len() >= MAX_COLUMN_CHOICES {
+                        break;
+                    }
+                }
+                picks = next;
+                if picks.is_empty() {
+                    return false;
+                }
+            }
+            choices = Some(picks);
+        }
+
+        let current = choices.take().unwrap_or_default();
+        let filtered: Vec<Vec<usize>> = current
+            .into_iter()
+            .filter(|pick| {
+                let projected: Vec<Vec<Value>> = given
+                    .iter()
+                    .map(|row| pick.iter().map(|&i| row[i].clone()).collect())
+                    .collect();
+                normalize_sql_rows(&projected, ordered) == *expected
+            })
+            .collect();
+        if filtered.is_empty() {
+            return false;
+        }
+        choices = Some(filtered);
+    }
+    choices.is_some()
+}
+
+fn check_single_case(case: &SqlWorldCase, worlds: usize) -> SqlWorldCheckResult {
+    let ref_sql = case.reference_sql.trim().trim_end_matches(';');
+    let cand_sql = case.candidate_sql.trim().trim_end_matches(';');
+    let ordered = ref_sql.to_ascii_lowercase().contains("order by");
+
+    let mut base = match open_with_context(&case.sql_context) {
+        Ok(c) => c,
+        Err(err) => {
+            return SqlWorldCheckResult {
+                task_id: case.task_id.clone(),
+                worlds_requested: worlds,
+                worlds_checked: 0,
+                worlds_matched: 0,
+                passed: false,
+                besides_columns_passed: false,
+                detail: format!("failed to initialize database: {err}"),
+            };
+        }
+    };
+    let base_rows = match query_readonly(&mut base, ref_sql, DEFAULT_MAX_VM_STEPS, DEFAULT_MAX_ROWS)
+    {
+        Ok(r) => r,
+        Err(_) => {
+            return SqlWorldCheckResult {
+                task_id: case.task_id.clone(),
+                worlds_requested: worlds,
+                worlds_checked: 0,
+                worlds_matched: 0,
+                passed: false,
+                besides_columns_passed: false,
+                detail: "reference query failed on original database".to_string(),
+            };
+        }
+    };
+
+    let mut conns = vec![base];
+    let mut expected = vec![normalize_sql_rows(&base_rows, ordered)];
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    seen_keys.insert(serde_json::to_string(&expected[0]).unwrap_or_default());
+
+    if worlds > 0
+        && let Ok(source) = open_with_context(&case.sql_context)
+        && let Ok(tables) = read_tables(&source)
+    {
+        drop(source);
+        let seed_hex = sha256_hex(format!("{}\0{}", case.sql_context, ref_sql).as_bytes());
+        let mut rng = u64::from_str_radix(&seed_hex[..16], 16).unwrap_or(0);
+        let pools = build_column_pools(&tables, ref_sql, &mut rng);
+
+        for _ in 0..(worlds * ATTEMPTS_PER_WORLD) {
+            if conns.len() > worlds {
+                break;
+            }
+            let filled = draw_tables(&tables, &pools, &mut rng);
+            let Ok(mut conn) = open_with_context(&case.sql_context) else {
+                continue;
+            };
+            let Ok(mut mirror) = open_with_context(&case.sql_context) else {
+                continue;
+            };
+            let mut ok_fill = true;
+            for (table, rows) in &filled {
+                if insert_rows_ignore(&conn, table, rows).is_err() {
+                    ok_fill = false;
+                    break;
+                }
+            }
+            if !ok_fill {
+                continue;
+            }
+            let Ok(stored) = read_tables(&conn) else {
+                continue;
+            };
+            for (table, data) in &stored {
+                let mut rev = data.rows.clone();
+                rev.reverse();
+                if insert_rows_ignore(&mirror, table, &rev).is_err() {
+                    ok_fill = false;
+                    break;
+                }
+            }
+            if !ok_fill {
+                continue;
+            }
+            let Ok(w_rows) =
+                query_readonly(&mut conn, ref_sql, DEFAULT_MAX_VM_STEPS, DEFAULT_MAX_ROWS)
+            else {
+                continue;
+            };
+            let Ok(m_rows) =
+                query_readonly(&mut mirror, ref_sql, DEFAULT_MAX_VM_STEPS, DEFAULT_MAX_ROWS)
+            else {
+                continue;
+            };
+            if is_vacuous_sql_rows(&w_rows) {
+                continue;
+            }
+            let w_norm = normalize_sql_rows(&w_rows, ordered);
+            let m_norm = normalize_sql_rows(&m_rows, ordered);
+            if w_norm != m_norm {
+                continue;
+            }
+            let key = serde_json::to_string(&w_norm).unwrap_or_default();
+            if !seen_keys.insert(key) {
+                continue;
+            }
+            conns.push(conn);
+            expected.push(w_norm);
+        }
+    }
+
+    let mut matched = 0usize;
+    let mut cand_outputs = Vec::with_capacity(conns.len());
+    let mut all_cand_ok = true;
+    for (conn, exp) in conns.iter_mut().zip(expected.iter()) {
+        if let Ok(c_rows) = query_readonly(conn, cand_sql, DEFAULT_MAX_VM_STEPS, DEFAULT_MAX_ROWS) {
+            let c_norm = normalize_sql_rows(&c_rows, ordered);
+            if c_norm == *exp {
+                matched += 1;
+            }
+            cand_outputs.push(c_norm);
+        } else {
+            all_cand_ok = false;
+            cand_outputs.push(Vec::new());
+        }
+    }
+
+    let checked = conns.len();
+    let passed = checked > 0 && matched == checked;
+    let besides_columns_passed = if passed {
+        true
+    } else if all_cand_ok {
+        matches_besides_columns(&expected, &cand_outputs, ordered)
+    } else {
+        false
+    };
+
+    SqlWorldCheckResult {
+        task_id: case.task_id.clone(),
+        worlds_requested: worlds,
+        worlds_checked: checked,
+        worlds_matched: matched,
+        passed,
+        besides_columns_passed,
+        detail: if passed {
+            format!("matched {matched}/{checked} worlds")
+        } else {
+            format!("diverged: matched only {matched}/{checked} worlds")
+        },
+    }
+}
+
 /// Verify SQL query equivalence across the original database plus up to `worlds` randomized
-/// SQLite worlds via `python3 -I` stdlib `sqlite3`.
+/// SQLite worlds using parallel in-process bundled `rusqlite`.
 pub fn check_sql_worlds_sqlite(
     cases: &[SqlWorldCase],
     worlds: usize,
@@ -253,7 +760,7 @@ pub fn check_sql_worlds_sqlite(
     if cases.is_empty() {
         return Ok(MultiWorldReport {
             worlds_requested: worlds,
-            backend: "sqlite3_python".to_string(),
+            backend: "rusqlite_bundled".to_string(),
             cases_checked: 0,
             cases_passed: 0,
             passed: true,
@@ -261,252 +768,18 @@ pub fn check_sql_worlds_sqlite(
         });
     }
 
-    let script = r#"
-import hashlib, json, random, re, sqlite3, sys
-from collections import Counter
-
-STRING_RE = re.compile(r"'((?:[^']|'')*)'")
-NUMBER_RE = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])")
-ID_RE = re.compile(r"(?:^|_)id$", re.IGNORECASE)
-ALLOWED = frozenset(
-    getattr(sqlite3, name)
-    for name in ("SQLITE_SELECT", "SQLITE_READ", "SQLITE_FUNCTION", "SQLITE_RECURSIVE")
-    if hasattr(sqlite3, name)
-)
-
-def quote(name):
-    return '"' + name.replace('"', '""') + '"'
-
-def auth(action, a1, a2, db, trig):
-    return sqlite3.SQLITE_OK if action in ALLOWED else sqlite3.SQLITE_DENY
-
-def norm_cell(v):
-    if v is None or isinstance(v, bool) or isinstance(v, int):
-        return v
-    if isinstance(v, float):
-        return int(v) if v.is_integer() else round(v, 6)
-    if isinstance(v, bytes):
-        return v.hex()
-    return str(v)
-
-def norm_rows(rows, ordered):
-    out = [tuple(norm_cell(c) for c in r) for r in rows]
-    return out if ordered else Counter(out)
-
-def is_vacuous(rows):
-    if all(c is None for r in rows for c in r):
-        return True
-    return len(rows) == 1 and len(rows[0]) == 1 and rows[0][0] in (0, 1)
-
-def run_ro(conn, q, max_steps=200000, max_rows=1000):
-    try:
-        conn.set_authorizer(auth)
-        steps = 0
-        def prog():
-            nonlocal steps
-            steps += 1000
-            return 1 if steps > max_steps else 0
-        conn.set_progress_handler(prog, 1000)
-        cur = conn.cursor()
-        cur.execute(q)
-        return [tuple(r) for r in cur.fetchmany(max_rows)]
-    except (sqlite3.Error, ValueError, RuntimeError):
-        return None
-
-def near_misses(values, rng):
-    out = []
-    for v in values:
-        if isinstance(v, bool) or v is None or isinstance(v, bytes):
-            continue
-        if isinstance(v, int):
-            out += [v - 1, v + 1, v + rng.randint(2, 9)]
-        elif isinstance(v, float):
-            out += [v - 1.0, v + 1.0, round(v * rng.uniform(0.5, 1.5), 2)]
-        elif isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
-            year, month = int(v[:4]), int(v[5:7])
-            out += [f"{year - 1}{v[4:]}", f"{year + 1}{v[4:]}", f"{year}-{month % 12 + 1:02d}-15"]
-        elif isinstance(v, str) and v:
-            out.append(f"{v} {rng.choice('ABCDE')}")
-    return out
-
-def read_tables(conn):
-    names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
-    out = {}
-    for name in names:
-        info = conn.execute(f"PRAGMA table_info({quote(name)})").fetchall()
-        rows = conn.execute(f"SELECT * FROM {quote(name)}").fetchall()
-        out[name] = ([c[1] for c in info], [str(c[2]) for c in info], rows)
-    return out
-
-def column_pools(tables, ref_sql, rng):
-    strings = [s.replace("''", "'") for s in STRING_RE.findall(ref_sql)]
-    numbers = [float(n) if "." in n else int(n) for n in NUMBER_RE.findall(STRING_RE.sub("''", ref_sql))]
-    pools = {}
-    shared_ids = []
-    for table, (columns, types, rows) in tables.items():
-        for c, col in enumerate(columns):
-            seen = list(dict.fromkeys(r[c] for r in rows if r[c] is not None))
-            numeric = all(isinstance(v, (int, float)) for v in seen) if seen else any(
-                t in types[c].upper() for t in ("INT", "REAL", "NUM", "DEC", "FLO", "DOU")
-            )
-            literals = list(numbers if numeric else strings)
-            base = seen or literals or ([1, 2, 3] if numeric else ["alpha", "beta"])
-            pools[(table, col)] = base + near_misses(base, rng) + literals + near_misses(literals, rng)
-            if ID_RE.search(col):
-                shared_ids += base
-    for key in list(pools):
-        if ID_RE.search(key[1]) and shared_ids:
-            ids = list(dict.fromkeys(shared_ids))
-            pools[key] = [*ids, *near_misses(ids[-1:], rng)[1:2]]
-    return pools
-
-def fill(conn, filled):
-    for table, rows in filled.items():
-        conn.execute(f"DELETE FROM {quote(table)}")
-        if rows:
-            marks = ", ".join("?" * len(rows[0]))
-            conn.executemany(f"INSERT OR IGNORE INTO {quote(table)} VALUES ({marks})", rows)
-    conn.commit()
-
-def draw_tables(tables, pools, rng):
-    filled = {}
-    for table, (columns, _types, rows) in tables.items():
-        n = rng.randint(4, 14)
-        drawn = []
-        for _ in range(n):
-            seed_row = rng.choice(rows) if rows and rng.random() < 0.5 else None
-            drawn.append(tuple(
-                seed_row[c] if seed_row is not None and rng.random() < 0.6 else rng.choice(pools[(table, col)])
-                for c, col in enumerate(columns)
-            ))
-        filled[table] = drawn
-    return filled
-
-payload = json.load(sys.stdin)
-k = int(payload["worlds"])
-results = []
-for case in payload["cases"]:
-    ctx = case["sql_context"]
-    ref = case["reference_sql"].strip().rstrip(";")
-    cand = case["candidate_sql"].strip().rstrip(";")
-    ordered = "order by" in ref.lower()
-    conns = []
-    expected = []
-    try:
-        base = sqlite3.connect(":memory:")
-        base.executescript(ctx)
-        rows = run_ro(base, ref)
-        if rows is None:
-            base.close()
-            results.append({
-                "task_id": case["task_id"],
-                "worlds_requested": k,
-                "worlds_checked": 0,
-                "worlds_matched": 0,
-                "passed": False,
-                "detail": "reference query failed on original database",
-            })
-            continue
-        conns.append(base)
-        expected.append(norm_rows(rows, ordered))
-
-        digest = hashlib.sha256(f"{ctx}\0{ref}".encode("utf-8")).digest()
-        rng = random.Random(int.from_bytes(digest[:8], "big"))
-        source = sqlite3.connect(":memory:")
-        source.executescript(ctx)
-        tables = read_tables(source)
-        source.close()
-        pools = column_pools(tables, ref, rng)
-
-        for _ in range(k * 4):
-            if len(conns) > k:
-                break
-            filled = draw_tables(tables, pools, rng)
-            conn = sqlite3.connect(":memory:")
-            mirror = sqlite3.connect(":memory:")
-            keep = False
-            try:
-                conn.executescript(ctx)
-                mirror.executescript(ctx)
-                fill(conn, filled)
-                stored = {t: r for t, (_, _, r) in read_tables(conn).items()}
-                fill(mirror, {t: r[::-1] for t, r in stored.items()})
-                wrows = run_ro(conn, ref)
-                mrows = run_ro(mirror, ref)
-                if wrows is None or mrows is None or is_vacuous(wrows):
-                    continue
-                ans = norm_rows(wrows, ordered)
-                if ans != norm_rows(mrows, ordered) or ans in expected:
-                    continue
-                keep = True
-                conns.append(conn)
-                expected.append(ans)
-            except sqlite3.Error:
-                pass
-            finally:
-                mirror.close()
-                if not keep:
-                    conn.close()
-
-        matched = 0
-        for conn, exp in zip(conns, expected):
-            crows = run_ro(conn, cand)
-            if crows is not None and norm_rows(crows, ordered) == exp:
-                matched += 1
-        checked = len(conns)
-        passed = checked > 0 and matched == checked
-        results.append({
-            "task_id": case["task_id"],
-            "worlds_requested": k,
-            "worlds_checked": checked,
-            "worlds_matched": matched,
-            "passed": passed,
-            "detail": f"matched {matched}/{checked} worlds" if passed else f"diverged: matched only {matched}/{checked} worlds",
-        })
-    finally:
-        for conn in conns:
-            conn.close()
-
-print(json.dumps(results))
-"#;
-
-    let req = serde_json::json!({
-        "worlds": worlds,
-        "cases": cases,
-    });
-    let payload = serde_json::to_vec(&req)?;
-    let mut child = Command::new("python3")
-        .args(["-I", "-c", script])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            HardgroundError::InvalidInput(format!(
-                "failed to invoke python3 for multi-world SQLite verification: {e}"
-            ))
-        })?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(&payload)?;
-    }
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(HardgroundError::InvalidInput(format!(
-            "multi-world SQLite verification failed: {}",
-            stderr.trim()
-        )));
-    }
-    let results: Vec<SqlWorldCheckResult> = serde_json::from_slice(&output.stdout)?;
+    let results: Vec<SqlWorldCheckResult> = cases
+        .par_iter()
+        .map(|case| check_single_case(case, worlds))
+        .collect();
     let cases_checked = results.len();
     let cases_passed = results.iter().filter(|r| r.passed).count();
-    let passed = cases_passed == cases_checked;
     Ok(MultiWorldReport {
         worlds_requested: worlds,
-        backend: "sqlite3_python".to_string(),
+        backend: "rusqlite_bundled".to_string(),
         cases_checked,
         cases_passed,
-        passed,
+        passed: cases_passed == cases_checked,
         results,
     })
 }

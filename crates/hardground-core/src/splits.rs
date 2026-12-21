@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
+use rayon::prelude::*;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -226,57 +227,66 @@ pub fn build_vtb_bundle(
         splits.insert(name.to_string(), Vec::new());
     }
 
-    for &idx in &part.train {
-        let t = materialize_task(
-            &train_pool[idx],
-            format!("train:{idx}"),
-            SplitName::Train,
-            config,
-        )?;
-        splits
-            .get_mut("train")
-            .expect("train key initialized")
-            .push(t.id.clone());
-        tasks.push(t);
-    }
-    for &idx in &part.dev {
-        let t = materialize_task(
-            &train_pool[idx],
-            format!("train:{idx}"),
-            SplitName::Dev,
-            config,
-        )?;
-        splits
-            .get_mut("dev")
-            .expect("dev key initialized")
-            .push(t.id.clone());
-        tasks.push(t);
-    }
-    for &idx in &part.anchor {
-        let t = materialize_task(
-            &train_pool[idx],
-            format!("train:{idx}"),
-            SplitName::Anchor,
-            config,
-        )?;
-        splits
-            .get_mut("anchor")
-            .expect("anchor key initialized")
-            .push(t.id.clone());
-        tasks.push(t);
-    }
-    for &idx in &part.test {
-        let t = materialize_task(
-            &test_pool[idx],
-            format!("test:{idx}"),
-            SplitName::Test,
-            config,
-        )?;
-        splits
-            .get_mut("test")
-            .expect("test key initialized")
-            .push(t.id.clone());
-        tasks.push(t);
+    let train_tasks: Vec<VtbTask> = part
+        .train
+        .par_iter()
+        .map(|&idx| {
+            materialize_task(
+                &train_pool[idx],
+                format!("train:{idx}"),
+                SplitName::Train,
+                config,
+            )
+        })
+        .collect::<Result<_, _>>()?;
+    let dev_tasks: Vec<VtbTask> = part
+        .dev
+        .par_iter()
+        .map(|&idx| {
+            materialize_task(
+                &train_pool[idx],
+                format!("train:{idx}"),
+                SplitName::Dev,
+                config,
+            )
+        })
+        .collect::<Result<_, _>>()?;
+    let anchor_tasks: Vec<VtbTask> = part
+        .anchor
+        .par_iter()
+        .map(|&idx| {
+            materialize_task(
+                &train_pool[idx],
+                format!("train:{idx}"),
+                SplitName::Anchor,
+                config,
+            )
+        })
+        .collect::<Result<_, _>>()?;
+    let test_tasks: Vec<VtbTask> = part
+        .test
+        .par_iter()
+        .map(|&idx| {
+            materialize_task(
+                &test_pool[idx],
+                format!("test:{idx}"),
+                SplitName::Test,
+                config,
+            )
+        })
+        .collect::<Result<_, _>>()?;
+
+    for (split_key, batch) in [
+        ("train", train_tasks),
+        ("dev", dev_tasks),
+        ("anchor", anchor_tasks),
+        ("test", test_tasks),
+    ] {
+        let entry = splits.get_mut(split_key).expect("split key initialized");
+        for t in batch {
+            entry.push(t.id.clone());
+            tasks.push(t);
+        }
     }
 
     let total_tasks = tasks.len();

@@ -33,6 +33,7 @@ pub mod payloads;
 pub mod report;
 pub mod runner;
 pub mod sql_worlds;
+pub mod sqlite_engine;
 pub mod static_screen;
 pub mod vacuity;
 
@@ -53,7 +54,9 @@ pub use sql_worlds::{
 };
 pub use static_screen::{FindingSeverity, StaticFinding, screen_grader_source};
 pub use vacuity::{
-    VACUOUS_SQL_QUERIES, VacuityFinding, VacuityReason, VacuityReport, VacuitySummary,
-    classify_vacuous_sql_rows, detect_vacuous_sql_tasks, filter_vacuous_sql_tasks,
-    is_vacuous_sql_rows, is_vacuous_sql_scalar,
+    DEFAULT_MAX_GUESS_RATE, DEFAULT_MIN_WRONG_ANSWERS, GraderVacuityConfig,
+    GraderVacuityProbeReport, STRUCTURAL_VACUITY_PROBES, VACUOUS_SQL_QUERIES, VacuityFinding,
+    VacuityReason, VacuityReport, VacuitySummary, classify_vacuous_sql_rows,
+    detect_vacuous_sql_tasks, domain_constant_probes, filter_vacuous_sql_tasks,
+    is_sqlite_available, is_vacuous_sql_rows, is_vacuous_sql_scalar, probe_grader_vacuity,
 };

@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hardground.dev/schemas/retention.v1.schema.json",
+  "title": "Hardground Exact Sign-Test Retention Report v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "n_unique",
+    "raw_base_rows",
+    "raw_cand_rows",
+    "deduped_base_dropped",
+    "deduped_cand_dropped",
+    "base_acc",
+    "cand_acc",
+    "delta",
+    "wins",
+    "losses",
+    "z",
+    "max_drop",
+    "p_loss",
+    "alpha",
+    "pass"
+  ],
+  "properties": {
+    "schema_version": { "const": "hardground.retention.v1" },
+    "n_unique": { "type": "integer", "minimum": 1 },
+    "raw_base_rows": { "type": "integer", "minimum": 1 },
+    "raw_cand_rows": { "type": "integer", "minimum": 1 },
+    "deduped_base_dropped": { "type": "integer", "minimum": 0 },
+    "deduped_cand_dropped": { "type": "integer", "minimum": 0 },
+    "base_acc": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+    "cand_acc": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+    "delta": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
+    "wins": { "type": "integer", "minimum": 0 },
+    "losses": { "type": "integer", "minimum": 0 },
+    "z": { "type": "number" },
+    "max_drop": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+    "p_loss": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+    "alpha": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
+    "pass": { "type": "boolean" }
+  }
+}

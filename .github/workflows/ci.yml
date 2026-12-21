@@ -69,8 +69,9 @@ jobs:
           maturin sdist --out dist
       - name: Lint and format check Python
         run: |
-          ruff check python tests scripts
-          ruff format --check python tests scripts
+          ruff check python tests examples scripts
+          ruff format --check python tests examples scripts
+          mypy --strict python tests
       - name: Build CLI binary for E2E tests
         run: cargo build -p hardground-cli --locked
       - name: Run pytest suite with zero skips
