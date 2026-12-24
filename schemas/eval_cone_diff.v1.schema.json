@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hardground.dev/schemas/eval_cone_diff.v1.schema.json",
+  "title": "Hardground Eval Cone Diff Report v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "left_eval_cone_blake3",
+    "right_eval_cone_blake3",
+    "identical",
+    "changes",
+    "drift_reasons"
+  ],
+  "properties": {
+    "schema_version": { "const": "hardground.eval_cone_diff.v1" },
+    "left_eval_cone_blake3": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "right_eval_cone_blake3": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "identical": { "type": "boolean" },
+    "changes": { "type": "array" },
+    "drift_reasons": { "type": "array", "items": { "type": "string" } }
+  }
+}

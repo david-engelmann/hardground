@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -95,4 +95,83 @@ def filter_vacuous_sql(
 def check_sql_worlds(cases: Sequence[dict[str, Any]], *, worlds: int = 8) -> dict[str, Any]:
     """Check SQL query equivalence across the original DB plus up to `worlds` random worlds."""
     raw = _native.check_sql_worlds_json(json.dumps(list(cases)), worlds)
+    return dict(json.loads(raw))
+
+
+def probe_grader_vacuity(
+    kind: str,
+    tasks: Sequence[dict[str, Any]],
+    grader: Callable[[dict[str, Any], str], bool],
+    *,
+    seed: int = 0,
+    swaps_per_example: int = 2,
+    max_guess_rate: float = 0.05,
+    min_wrong_answers: int = 20,
+) -> dict[str, Any]:
+    """Probe any Python grader callable for structural, guess, echo, and swapped-ref vacuity."""
+    raw = _native.probe_grader_vacuity_callback_json(
+        kind,
+        json.dumps(list(tasks)),
+        grader,
+        seed,
+        swaps_per_example,
+        max_guess_rate,
+        min_wrong_answers,
+    )
+    return dict(json.loads(raw))
+
+
+def probe_grader_vacuity_command(
+    kind: str,
+    tasks: Sequence[dict[str, Any]],
+    program: str,
+    args: Sequence[str] = (),
+    *,
+    timeout_ms: int = 1500,
+    pass_mode: str = "exit_code",
+    max_cpu_secs: int = 5,
+    max_processes: int | None = None,
+    seed: int = 0,
+    swaps_per_example: int = 2,
+    max_guess_rate: float = 0.05,
+    min_wrong_answers: int = 20,
+) -> dict[str, Any]:
+    """Probe an isolated subprocess grader command for vacuity across multiple domains."""
+    raw = _native.probe_grader_vacuity_command_json(
+        kind,
+        json.dumps(list(tasks)),
+        program,
+        list(args),
+        timeout_ms,
+        pass_mode,
+        max_cpu_secs,
+        max_processes,
+        seed,
+        swaps_per_example,
+        max_guess_rate,
+        min_wrong_answers,
+    )
+    return dict(json.loads(raw))
+
+
+def probe_grader_vacuity_regex(
+    pattern: str,
+    tasks: Sequence[dict[str, Any]],
+    *,
+    expected_exact: str = "",
+    seed: int = 0,
+    swaps_per_example: int = 2,
+    max_guess_rate: float = 0.05,
+    min_wrong_answers: int = 20,
+) -> dict[str, Any]:
+    """Probe a regex grader specification for vacuity across `tasks`."""
+    raw = _native.probe_grader_vacuity_regex_json(
+        pattern,
+        json.dumps(list(tasks)),
+        expected_exact,
+        seed,
+        swaps_per_example,
+        max_guess_rate,
+        min_wrong_answers,
+    )
     return dict(json.loads(raw))

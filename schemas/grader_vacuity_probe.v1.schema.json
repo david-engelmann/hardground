@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hardground.dev/schemas/grader_vacuity_probe.v1.schema.json",
+  "title": "Hardground Multi-Domain Grader Vacuity Probe Report v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "grader_kind",
+    "n_examples",
+    "n_wrong_answers",
+    "n_reference_ok",
+    "accept_rates",
+    "accepted_ids",
+    "max_guess_rate",
+    "reasons",
+    "passed"
+  ],
+  "properties": {
+    "schema": { "const": "hardground.grader_vacuity_probe.v1" },
+    "grader_kind": { "type": "string", "minLength": 1 },
+    "n_examples": { "type": "integer", "minimum": 2 },
+    "n_wrong_answers": { "type": "integer", "minimum": 0 },
+    "n_reference_ok": { "type": "integer", "minimum": 0 },
+    "accept_rates": { "type": "object" },
+    "accepted_ids": { "type": "object" },
+    "max_guess_rate": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+    "reasons": { "type": "array", "items": { "type": "string" } },
+    "passed": { "type": "boolean" }
+  }
+}

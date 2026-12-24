@@ -183,3 +183,53 @@ def import_preset_jsonl(
     license: str = "unknown",
     human_verified: bool = False,
 ) -> str: ...
+def import_preset_csv(
+    preset: str,
+    raw_csv: str,
+    source_uri: str,
+    license: str = "unknown",
+    human_verified: bool = False,
+) -> str: ...
+def import_preset_parquet(
+    preset: str,
+    path: str,
+    source_uri: str,
+    license: str = "unknown",
+    human_verified: bool = False,
+) -> str: ...
+def read_tasks_parquet_json(path: str) -> str: ...
+def diff_bundles_json(left_json: str, right_json: str) -> str: ...
+def diff_eval_cones_json(left_json: str, right_json: str) -> str: ...
+def render_audit_report_json(inputs_json: str, format: str = "md") -> str: ...
+def probe_grader_vacuity_callback_json(
+    kind: str,
+    tasks_json: str,
+    callback: object,
+    seed: int = 0,
+    swaps_per_example: int = 2,
+    max_guess_rate: float = 0.05,
+    min_wrong_answers: int = 20,
+) -> str: ...
+def probe_grader_vacuity_command_json(
+    kind: str,
+    tasks_json: str,
+    program: str,
+    args: list[str],
+    timeout_ms: int = 1500,
+    pass_mode: str = "exit_code",
+    max_cpu_secs: int = 5,
+    max_processes: int | None = None,
+    seed: int = 0,
+    swaps_per_example: int = 2,
+    max_guess_rate: float = 0.05,
+    min_wrong_answers: int = 20,
+) -> str: ...
+def probe_grader_vacuity_regex_json(
+    pattern: str,
+    tasks_json: str,
+    expected_exact: str = "",
+    seed: int = 0,
+    swaps_per_example: int = 2,
+    max_guess_rate: float = 0.05,
+    min_wrong_answers: int = 20,
+) -> str: ...

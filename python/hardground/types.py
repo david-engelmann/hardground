@@ -137,3 +137,58 @@ class VtbBundle(TypedDict, total=False):
     tasks: list[dict[str, Any]]
     integrity: dict[str, str]
     signature: BundleSignature | None
+
+
+class SplitMove(TypedDict):
+    task_id: str
+    from_split: str
+    to_split: str
+
+
+class BundleDiffReport(TypedDict):
+    schema_version: str
+    left_bundle_id: str
+    right_bundle_id: str
+    left_manifest_sha256: str
+    right_manifest_sha256: str
+    identical: bool
+    total_tasks_delta: int
+    human_golden_ratio_delta: float
+    observed_max_jaccard_delta: float
+    split_count_deltas: dict[str, int]
+    added_task_ids: list[str]
+    removed_task_ids: list[str]
+    modified_task_ids: list[str]
+    split_moves: list[SplitMove]
+    manifest_digest_changed: bool
+    merkle_root_changed: bool
+    signature_changed: bool
+    drift_reasons: list[str]
+
+
+class FieldChange(TypedDict, total=False):
+    field: str
+    left: Any
+    right: Any
+
+
+class EvalConeDiffReport(TypedDict):
+    schema_version: str
+    left_eval_cone_blake3: str
+    right_eval_cone_blake3: str
+    identical: bool
+    changes: list[FieldChange]
+    drift_reasons: list[str]
+
+
+class GraderVacuityProbeReport(TypedDict):
+    schema: str
+    grader_kind: str
+    n_examples: int
+    n_wrong_answers: int
+    n_reference_ok: int
+    accept_rates: dict[str, float]
+    accepted_ids: dict[str, list[str]]
+    max_guess_rate: float
+    reasons: list[str]
+    passed: bool

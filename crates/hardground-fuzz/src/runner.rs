@@ -560,3 +560,98 @@ pub fn audit_grader_full(
         }
     }
 }
+
+/// Evaluate a single candidate answer against a `GraderTarget` for one `TaskInput`.
+///
+/// For `GraderTarget::Command`, runs inside a fresh temporary directory with `env_clear()`,
+/// writing `candidate.txt` (`HARDGROUND_CANDIDATE_FILE`) and `task.json` (`HARDGROUND_TASK_JSON`)
+/// and enforcing `limits` and `timeout_ms`.
+pub fn evaluate_target_candidate(
+    kind: GraderKind,
+    target: &GraderTarget,
+    task: &hardground_core::TaskInput,
+    candidate: &str,
+    limits: &ResourceLimits,
+) -> Result<bool, HardgroundError> {
+    let _ = kind;
+    match target {
+        GraderTarget::RegexSpec { pattern, .. } => {
+            let compiled = Regex::new(pattern).map_err(|e| {
+                HardgroundError::InvalidInput(format!("invalid regex '{pattern}': {e}"))
+            })?;
+            Ok(compiled.is_match(candidate))
+        }
+        GraderTarget::Command {
+            program,
+            args,
+            timeout_ms,
+            pass_mode,
+            ..
+        } => {
+            let workdir = tempdir()?;
+            let cand_path = workdir.path().join("candidate.txt");
+            let task_path = workdir.path().join("task.json");
+            fs::write(&cand_path, candidate.as_bytes())?;
+            fs::write(&task_path, serde_json::to_vec(task)?)?;
+
+            let mut cmd = Command::new(program);
+            cmd.args(args)
+                .current_dir(workdir.path())
+                .env_clear()
+                .env("HARDGROUND_CANDIDATE_FILE", &cand_path)
+                .env("HARDGROUND_TASK_JSON", &task_path)
+                .env("TMPDIR", workdir.path())
+                .env("HOME", workdir.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            if let Ok(path_env) = std::env::var("PATH") {
+                cmd.env("PATH", path_env);
+            }
+
+            #[cfg(unix)]
+            apply_unix_rlimits(&mut cmd, limits);
+            #[cfg(not(unix))]
+            let _ = limits;
+
+            let mut child = cmd.spawn().map_err(|e| {
+                HardgroundError::InvalidInput(format!("failed to spawn grader '{program}': {e}"))
+            })?;
+
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(candidate.as_bytes());
+            }
+
+            let deadline = Instant::now() + Duration::from_millis((*timeout_ms).max(50));
+            let mut timed_out = false;
+            let status = loop {
+                if let Some(st) = child.try_wait()? {
+                    break Some(st);
+                }
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                thread::sleep(Duration::from_millis(10));
+            };
+
+            let mut stdout_buf = Vec::new();
+            if let Some(mut out) = child.stdout.take() {
+                let _ = out.read_to_end(&mut stdout_buf);
+            }
+
+            if timed_out {
+                return Ok(false);
+            }
+            let exit_code = status.and_then(|s| s.code());
+            Ok(interpret_grader_acceptance(
+                *pass_mode,
+                exit_code,
+                &stdout_buf,
+            ))
+        }
+    }
+}

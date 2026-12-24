@@ -25,8 +25,9 @@ cargo deny --manifest-path crates/hardground-py/Cargo.toml check advisories bans
 
 # Python native build, lint, and zero-skip tests
 maturin develop --uv
-ruff check python tests scripts
-ruff format --check python tests scripts
+ruff check python tests examples scripts
+ruff format --check python tests examples scripts
+mypy --strict python tests
 pytest -v -p no:cacheprovider -rs tests
 
 # Repository hygiene (ASCII-only identifiers/paths, zero IDE artifact dirs)

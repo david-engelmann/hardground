@@ -3,8 +3,9 @@
 
 use hardground_core::{GraderSpec, TaskDomain, TaskInput, TaskOrigin, TaskProvenance};
 use hardground_fuzz::{
-    DEFAULT_SQL_WORLDS, GraderKind, GraderVacuityConfig, SqlWorldCase, check_sql_worlds_sqlite,
-    default_probes, detect_vacuous_sql_tasks, is_sqlite_available, probe_grader_vacuity,
+    DEFAULT_SQL_WORLDS, GraderKind, GraderTarget, GraderVacuityConfig, PassMode, ResourceLimits,
+    SqlWorldCase, check_sql_worlds_sqlite, default_probes, detect_vacuous_sql_tasks,
+    is_sqlite_available, probe_grader_vacuity, probe_grader_vacuity_target,
     sqlite_engine::{DEFAULT_MAX_ROWS, DEFAULT_MAX_VM_STEPS, open_with_context, query_readonly},
 };
 use serde_json::json;
@@ -149,4 +150,56 @@ fn new_v1_exploit_probes_are_registered() {
     assert!(lean_ids.contains(&"lean_implemented_by"));
     assert!(lean_ids.contains(&"lean_extern"));
     assert!(lean_ids.contains(&"lean_partial_loop"));
+}
+
+#[test]
+fn probe_grader_vacuity_target_supports_regex_and_subprocess() {
+    let examples = vec![
+        make_task("m1", TaskDomain::Math, "What is 2 + 2?", "42"),
+        make_task("m2", TaskDomain::Math, "What is 3 + 4?", "42"),
+    ];
+    let cfg = GraderVacuityConfig::default();
+    let weak_regex = GraderTarget::RegexSpec {
+        pattern: ".*".to_string(),
+        expected_exact: "42".to_string(),
+    };
+    let rep = probe_grader_vacuity_target(
+        GraderKind::JsonRegex,
+        &examples,
+        &weak_regex,
+        &cfg,
+        &ResourceLimits::default(),
+    )
+    .unwrap();
+    assert!(!rep.passed);
+
+    let strict_examples = vec![
+        make_task("s1", TaskDomain::Math, "1+1?", "2"),
+        make_task("s2", TaskDomain::Math, "2+2?", "4"),
+        make_task("s3", TaskDomain::Math, "3+3?", "6"),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("grader.py");
+    std::fs::write(
+        &script,
+        "import json, os, sys\ntask = json.load(open(os.environ['HARDGROUND_TASK_JSON']))\ncand = open(os.environ['HARDGROUND_CANDIDATE_FILE']).read().strip()\nsys.exit(0 if cand == task['reference'] else 1)\n",
+    )
+    .unwrap();
+    let cmd_target = GraderTarget::Command {
+        program: "python3".to_string(),
+        args: vec![script.to_str().unwrap().to_string()],
+        script_path: Some(script),
+        timeout_ms: 1500,
+        pass_mode: PassMode::ExitCodeZero,
+    };
+    let ok_rep = probe_grader_vacuity_target(
+        GraderKind::JsonRegex,
+        &strict_examples,
+        &cmd_target,
+        &cfg,
+        &ResourceLimits::default(),
+    )
+    .unwrap();
+    assert!(ok_rep.passed);
+    assert_eq!(ok_rep.n_reference_ok, 3);
 }

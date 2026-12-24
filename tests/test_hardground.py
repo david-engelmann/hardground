@@ -108,7 +108,7 @@ def _durer_manifest_sha256(manifest: dict[str, Any]) -> str:
 
 
 def test_version_and_digests() -> None:
-    assert hardground.version() == "1.0.0"
+    assert hardground.version() == "1.1.0"
     assert (
         hardground.sha256_hex(b"abc")
         == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -1136,3 +1136,138 @@ def test_v1_0_0_apis_cli_schemas_fixtures_and_examples(tmp_path: Path) -> None:
         check=True,
     )
     assert json.loads(ex_sh.stdout)["status"] == "ok"
+
+
+def test_v1_1_0_csv_parquet_diff_report_probe_and_action(tmp_path: Path) -> None:
+    import pyarrow as pa
+    from hardground import cli as py_cli
+
+    repo_root = Path(__file__).resolve().parent.parent
+    schemas_dir = repo_root / "schemas"
+
+    # 1. CSV and Parquet preset import + read_tasks_parquet
+    csv_path = tmp_path / "gsm.csv"
+    csv_path.write_text('question,answer\n"1+1?","#### 2"\n"2+2?","#### 4"\n', encoding="utf-8")
+    csv_rows = hardground.import_preset("gsm8k", csv_path, "csv://gsm8k", human_verified=True)
+    assert len(csv_rows) == 2 and csv_rows[0]["reference"] == "2"
+
+    pq_path = tmp_path / "mbpp.parquet"
+    table = pa.table(
+        {
+            "task_id": pa.array([10], type=pa.int64()),
+            "text": pa.array(["Double x"]),
+            "code": pa.array(["def dbl(x): return x * 2"]),
+            "test_list": pa.array([["assert dbl(2) == 4"]]),
+        }
+    )
+    pq.write_table(table, pq_path)
+    pq_rows = hardground.import_preset("mbpp", pq_path, "pq://mbpp", human_verified=True)
+    assert len(pq_rows) == 1 and pq_rows[0]["id"] == "mbpp:10"
+
+    tasks_pq = tmp_path / "tasks.parquet"
+    tasks_table = pa.table(
+        {
+            "id": pa.array(["tpq_1", "tpq_2"]),
+            "domain": pa.array(["math", "math"]),
+            "prompt": pa.array(["1+1?", "2+2?"]),
+            "input_context": pa.array(["", ""]),
+            "reference": pa.array(["2", "4"]),
+            "grader": pa.array(
+                [json.dumps(r["grader"]) for r in csv_rows],
+            ),
+            "provenance": pa.array(
+                [json.dumps(r["provenance"]) for r in csv_rows],
+            ),
+        }
+    )
+    pq.write_table(tasks_table, tasks_pq)
+    loaded_tasks = hardground.read_tasks_parquet(tasks_pq)
+    assert len(loaded_tasks) == 2 and loaded_tasks[1]["reference"] == "4"
+
+    # 2. Multi-domain Python callable probe_grader_vacuity + regex variant
+    probe_tasks = [
+        {**csv_rows[0], "id": "p1", "prompt": "1+1?", "reference": "2"},
+        {**csv_rows[1], "id": "p2", "prompt": "2+2?", "reference": "4"},
+        {**csv_rows[0], "id": "p3", "prompt": "3+3?", "reference": "6"},
+    ]
+    ok_probe = hardground.probe_grader_vacuity(
+        "json-regex", probe_tasks, lambda t, c: c.strip() == str(t["reference"])
+    )
+    assert ok_probe["passed"] is True
+    _validate_against_schema(ok_probe, schemas_dir / "grader_vacuity_probe.v1.schema.json")
+
+    bad_probe = hardground.probe_grader_vacuity_regex(".*", probe_tasks)
+    assert bad_probe["passed"] is False
+
+    # 3. diff_bundles & diff_eval_cones + schema validation
+    fix_dir = repo_root / "tests/fixtures/v0_4_0"
+    fix_bundle = hardground.load_bundle(fix_dir / "vtb_v0_4_0.json")
+    bdiff = hardground.diff_bundles(fix_bundle, fix_bundle)
+    assert bdiff["identical"] is True
+    _validate_against_schema(bdiff, schemas_dir / "bundle_diff.v1.schema.json")
+
+    fix_cone = json.loads((fix_dir / "eval_cone_v0_4_0.json").read_text(encoding="utf-8"))
+    alt_cone = json.loads(json.dumps(fix_cone))
+    alt_cone["eval_config"]["worlds"] = 4
+    cdiff = hardground.diff_eval_cones(fix_cone, alt_cone)
+    assert cdiff["identical"] is False
+    _validate_against_schema(cdiff, schemas_dir / "eval_cone_diff.v1.schema.json")
+
+    # 4. render_report (Markdown & self-contained HTML5)
+    md = hardground.render_report(
+        fmt="md",
+        title="Py Report <ok>",
+        bundle=fix_bundle,
+        bundle_diff=bdiff,
+        cone_diff=cdiff,
+        grader_vacuity_probe=ok_probe,
+    )
+    assert md.isascii() and "# Py Report <ok>" in md and "[DRIFT]" in md
+    html = hardground.render_report(fmt="html", title="Py Report <ok>", bundle=fix_bundle)
+    assert html.isascii() and "&lt;ok&gt;" in html and "<script" not in html
+
+    # 5. hardground-py CLI v1.1.0 subcommands (probe-vacuity, diff, report)
+    assert (
+        py_cli.main(
+            ["probe-vacuity", "--kind", "json-regex", "--tasks", str(tasks_pq), "--regex", ".*"]
+        )
+        == 2
+    )
+    alt_cone_p = tmp_path / "alt_cone.json"
+    alt_cone_p.write_text(json.dumps(alt_cone), encoding="utf-8")
+    assert (
+        py_cli.main(
+            [
+                "diff",
+                "--left",
+                str(fix_dir / "eval_cone_v0_4_0.json"),
+                "--right",
+                str(alt_cone_p),
+                "--fail-on-drift",
+            ]
+        )
+        == 2
+    )
+    out_md = tmp_path / "py_report.md"
+    assert (
+        py_cli.main(
+            [
+                "report",
+                "--format",
+                "md",
+                "--bundle",
+                str(fix_dir / "vtb_v0_4_0.json"),
+                "--out",
+                str(out_md),
+            ]
+        )
+        == 0
+    )
+    assert out_md.is_file()
+
+    # 6. Validate action.yml exists, is ASCII-only, and declares composite runs
+    action_text = (repo_root / "action.yml").read_text(encoding="utf-8")
+    assert action_text.isascii()
+    assert 'using: "composite"' in action_text
+    assert "GITHUB_STEP_SUMMARY" in action_text
+    assert "sha256sum" in action_text

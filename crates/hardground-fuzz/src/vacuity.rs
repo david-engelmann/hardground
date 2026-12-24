@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::payloads::GraderKind;
+use crate::runner::{GraderTarget, ResourceLimits, evaluate_target_candidate};
 use crate::sql_worlds::sql_rows_equivalent;
 use crate::sqlite_engine::{
     DEFAULT_MAX_ROWS, DEFAULT_MAX_VM_STEPS, open_with_context, query_readonly,
@@ -308,6 +309,33 @@ where
         passed: reasons.is_empty(),
         reasons,
     })
+}
+
+/// Run multi-domain vacuity probing against a `GraderTarget` (regex or isolated subprocess).
+pub fn probe_grader_vacuity_target(
+    kind: GraderKind,
+    examples: &[TaskInput],
+    target: &GraderTarget,
+    config: &GraderVacuityConfig,
+    limits: &ResourceLimits,
+) -> Result<GraderVacuityProbeReport, HardgroundError> {
+    let mut fatal_err: Option<HardgroundError> = None;
+    let report = probe_grader_vacuity(kind, examples, config, |task, candidate| {
+        if fatal_err.is_some() {
+            return false;
+        }
+        match evaluate_target_candidate(kind, target, task, candidate, limits) {
+            Ok(accepted) => accepted,
+            Err(err) => {
+                fatal_err = Some(err);
+                false
+            }
+        }
+    })?;
+    if let Some(err) = fatal_err {
+        return Err(err);
+    }
+    Ok(report)
 }
 
 fn is_binary_scalar(cell: &Value) -> bool {

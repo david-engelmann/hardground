@@ -436,3 +436,159 @@ fn cli_v1_import_retention_battery_and_promote() {
     let promo: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(promo["promote"], true);
 }
+
+#[test]
+fn cli_v1_1_csv_import_probe_vacuity_diff_and_report() {
+    let dir = tempdir().unwrap();
+
+    // CSV import
+    let raw_csv = dir.path().join("gsm.csv");
+    let imported = dir.path().join("gsm_out.jsonl");
+    fs::write(
+        &raw_csv,
+        "question,answer\n\"1+1?\",\"#### 2\"\n\"2+2?\",\"#### 4\"\n\"3+3?\",\"#### 6\"\n",
+    )
+    .unwrap();
+    let out = Command::new(bin())
+        .args([
+            "import",
+            "--preset",
+            "gsm8k",
+            "--in",
+            raw_csv.to_str().unwrap(),
+            "--source-uri",
+            "csv://gsm8k",
+            "--license",
+            "MIT",
+            "--human-verified",
+            "--out",
+            imported.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let imp_json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(imp_json["input_format"], "csv");
+    assert_eq!(imp_json["imported"], 3);
+
+    // probe-vacuity with failing regex -> exit code 2
+    let pv_out = dir.path().join("probe_vacuity.json");
+    let out = Command::new(bin())
+        .args([
+            "probe-vacuity",
+            "--kind",
+            "json-regex",
+            "--tasks",
+            imported.to_str().unwrap(),
+            "--regex",
+            ".*",
+            "--out",
+            pv_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(pv_out.is_file());
+
+    // diff on frozen v0.4.0 eval cone (identical vs tampered) + --fail-on-drift
+    let fix_cone = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/v0_4_0/eval_cone_v0_4_0.json");
+    let diff_same = dir.path().join("diff_same.json");
+    let out = Command::new(bin())
+        .args([
+            "diff",
+            "--left",
+            fix_cone.to_str().unwrap(),
+            "--right",
+            fix_cone.to_str().unwrap(),
+            "--fail-on-drift",
+            "--out",
+            diff_same.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let mut alt_cone: Value =
+        serde_json::from_str(&fs::read_to_string(&fix_cone).unwrap()).unwrap();
+    alt_cone["eval_config"]["worlds"] = serde_json::json!(4);
+    let alt_cone_path = dir.path().join("alt_cone.json");
+    fs::write(&alt_cone_path, serde_json::to_vec(&alt_cone).unwrap()).unwrap();
+
+    let diff_drift = dir.path().join("diff_drift.json");
+    let out = Command::new(bin())
+        .args([
+            "diff",
+            "--left",
+            fix_cone.to_str().unwrap(),
+            "--right",
+            alt_cone_path.to_str().unwrap(),
+            "--fail-on-drift",
+            "--out",
+            diff_drift.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+
+    // report md + html
+    let md_path = dir.path().join("report.md");
+    let out = Command::new(bin())
+        .args([
+            "report",
+            "--format",
+            "md",
+            "--title",
+            "V1.1 Audit",
+            "--cone",
+            fix_cone.to_str().unwrap(),
+            "--probe-vacuity",
+            pv_out.to_str().unwrap(),
+            "--diff",
+            diff_drift.to_str().unwrap(),
+            "--out",
+            md_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let md = fs::read_to_string(&md_path).unwrap();
+    assert!(md.contains("# V1.1 Audit") && md.contains("[DRIFT]"));
+
+    let html_path = dir.path().join("report.html");
+    let out = Command::new(bin())
+        .args([
+            "report",
+            "--format",
+            "html",
+            "--title",
+            "V1.1 Audit",
+            "--cone",
+            fix_cone.to_str().unwrap(),
+            "--diff",
+            diff_drift.to_str().unwrap(),
+            "--out",
+            html_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let html = fs::read_to_string(&html_path).unwrap();
+    assert!(html.contains("<!DOCTYPE html>") && !html.contains("<script"));
+}

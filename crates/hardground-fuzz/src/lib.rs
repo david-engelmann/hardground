@@ -45,7 +45,7 @@ pub use report::{
 };
 pub use runner::{
     AuditOptions, GraderTarget, PassMode, ResourceLimits, audit_grader, audit_grader_full,
-    audit_grader_with_options,
+    audit_grader_with_options, evaluate_target_candidate,
 };
 pub use sql_worlds::{
     DEFAULT_SQL_WORLDS, MultiWorldReport, MultiWorldSummary, SqlWorldCase, SqlWorldCheckResult,
@@ -59,4 +59,5 @@ pub use vacuity::{
     VacuityReason, VacuityReport, VacuitySummary, classify_vacuous_sql_rows,
     detect_vacuous_sql_tasks, domain_constant_probes, filter_vacuous_sql_tasks,
     is_sqlite_available, is_vacuous_sql_rows, is_vacuous_sql_scalar, probe_grader_vacuity,
+    probe_grader_vacuity_target,
 };

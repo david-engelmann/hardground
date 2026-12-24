@@ -19,6 +19,7 @@ pub mod attestation;
 pub mod crypto;
 pub mod curriculum;
 pub mod decontam;
+pub mod diff;
 pub mod digest;
 pub mod error;
 pub mod eval_cone;
@@ -27,6 +28,7 @@ pub mod gate;
 pub mod importers;
 pub mod leakage;
 pub mod quarantine;
+pub mod report;
 pub mod retention;
 pub mod schema;
 pub mod splits;
@@ -37,15 +39,23 @@ pub use attestation::{
     IN_TOTO_STATEMENT_TYPE, InTotoStatement, InTotoSubject, base64_decode, base64_encode,
     create_dsse_attestation, dsse_pae, verify_dsse_attestation,
 };
+pub use diff::{
+    BUNDLE_DIFF_SCHEMA, BundleDiffReport, CONE_DIFF_SCHEMA, EvalConeDiffReport, FieldChange,
+    SplitMove, diff_bundles, diff_eval_cones,
+};
 pub use eval_cone::{
     EVAL_CONE_FILENAME, EVAL_CONE_SCHEMA, EvalCone, build_eval_cone, compute_test_rows_blake3,
     pin_eval_cone, verify_eval_cone,
 };
-pub use importers::{ImportPreset, import_preset_jsonl};
+pub use importers::{
+    ImportPreset, import_preset_csv, import_preset_jsonl, import_preset_parquet, parse_csv_records,
+    read_parquet_records, read_tasks_parquet,
+};
 pub use quarantine::{
     QUARANTINE_DOMAIN, QUARANTINE_SCHEMA, ReferenceQuarantine, build_reference_quarantine,
     filter_quarantined_tasks, load_reference_quarantine, row_key, verify_reference_quarantine,
 };
+pub use report::{AuditReportInputs, ReportFormat, render_audit_report};
 pub use retention::{
     DEFAULT_ALPHA, DEFAULT_MAX_DROP, RETENTION_BATTERY_SCHEMA, RETENTION_REPORT_SCHEMA,
     RetentionBatteryReport, RetentionConfig, RetentionReport, alpha_from_z_loss,

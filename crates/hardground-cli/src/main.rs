@@ -9,24 +9,29 @@ use hardground_core::curriculum::stp::{
     StpConfig, ingest_stp_failures, parse_runner_rollouts_jsonl,
 };
 use hardground_core::{
-    AzrConfig, DEFAULT_ALPHA, DEFAULT_EVALUE_ALPHA, DEFAULT_KL_BUDGET, DEFAULT_MAX_DROP,
-    DEFAULT_MIN_PROMOTION_N, DecontamConfig, DsseEnvelope, DurerExportOptions, EvalCone,
-    ExportFormat, GatePolicy, HardgroundError, ImportPreset, PromotionConfig, ReferenceQuarantine,
-    RetentionConfig, SplitConfig, TaskDomain, TaskInput, alpha_from_z_loss,
-    build_reference_quarantine, build_vtb_bundle, check_bundle_leakage, claim_test_slice,
-    create_dsse_attestation, decontaminate_bundle, evaluate_pre_loop_gate,
+    AuditReportInputs, AzrConfig, BUNDLE_DIFF_SCHEMA, BundleDiffReport, CONE_DIFF_SCHEMA,
+    DEFAULT_ALPHA, DEFAULT_EVALUE_ALPHA, DEFAULT_KL_BUDGET, DEFAULT_MAX_DROP,
+    DEFAULT_MIN_PROMOTION_N, DecontamConfig, DecontaminationReport, DsseEnvelope,
+    DurerExportOptions, EvalCone, EvalConeDiffReport, ExportFormat, GatePolicy, HardgroundError,
+    ImportPreset, PreLoopGateReport, PromotionConfig, PromotionReport, ReferenceQuarantine,
+    ReportFormat, RetentionBatteryReport, RetentionConfig, RetentionReport, SplitConfig,
+    TaskDomain, TaskInput, VtbBundle, alpha_from_z_loss, build_reference_quarantine,
+    build_vtb_bundle, check_bundle_leakage, claim_test_slice, create_dsse_attestation,
+    decontaminate_bundle, diff_bundles, diff_eval_cones, evaluate_pre_loop_gate,
     evaluate_promotion_jsonl, evaluate_retention_battery, evaluate_retention_jsonl, export_bundle,
-    export_durer_with_options, filter_quarantined_tasks, generate_signing_key, import_preset_jsonl,
-    load_reference_quarantine, load_vtb_bundle_resolved, parse_benchmark_jsonl,
-    read_public_key_file, read_secret_key_file, read_test_slice_ledger, sign_vtb_bundle,
+    export_durer_with_options, filter_quarantined_tasks, generate_signing_key, import_preset_csv,
+    import_preset_jsonl, import_preset_parquet, load_reference_quarantine,
+    load_vtb_bundle_resolved, parse_benchmark_jsonl, read_public_key_file, read_secret_key_file,
+    read_tasks_parquet, read_test_slice_ledger, render_audit_report, sign_vtb_bundle,
     synthesize_azr_triplets, verify_dsse_attestation, verify_eval_cone,
     verify_reference_quarantine, verify_vtb_bundle_path, write_public_key_file,
     write_secret_key_file, write_vtb_bundle, write_vtb_bundle_sidecar,
 };
 use hardground_fuzz::{
-    AuditOptions, DEFAULT_SQL_WORLDS, GraderKind, GraderTarget, MutationConfig, PassMode,
-    ResourceLimits, audit_grader_full, cases_from_tasks, check_sql_worlds_sqlite,
-    detect_vacuous_sql_tasks, filter_vacuous_sql_tasks, finalize_report, is_sqlite_available,
+    AuditOptions, DEFAULT_MAX_GUESS_RATE, DEFAULT_MIN_WRONG_ANSWERS, DEFAULT_SQL_WORLDS,
+    GraderKind, GraderTarget, GraderVacuityConfig, MutationConfig, PassMode, ResourceLimits,
+    audit_grader_full, cases_from_tasks, check_sql_worlds_sqlite, detect_vacuous_sql_tasks,
+    filter_vacuous_sql_tasks, finalize_report, is_sqlite_available, probe_grader_vacuity_target,
 };
 
 #[derive(Parser)]
@@ -352,12 +357,14 @@ enum Commands {
         #[arg(long)]
         public_key: PathBuf,
     },
-    /// Convert a public dataset JSONL preset (text2sql, gsm8k, mbpp, humaneval, spider) to TaskInput JSONL.
+    /// Convert a public dataset JSONL/CSV/Parquet preset (text2sql, gsm8k, mbpp, humaneval, spider) to TaskInput JSONL.
     Import {
         #[arg(long)]
         preset: String,
         #[arg(long = "in")]
         input: PathBuf,
+        #[arg(long, default_value = "auto")]
+        input_format: String,
         #[arg(long)]
         source_uri: String,
         #[arg(long, default_value = "unknown")]
@@ -366,6 +373,91 @@ enum Commands {
         human_verified: bool,
         #[arg(long)]
         out: PathBuf,
+    },
+    /// Probe any grader (regex or subprocess) for structural, guess, echo, and swapped-reference vacuity.
+    ProbeVacuity {
+        #[arg(long)]
+        kind: String,
+        #[arg(long)]
+        tasks: PathBuf,
+        #[arg(long)]
+        cmd: Option<String>,
+        #[arg(long = "arg")]
+        args: Vec<String>,
+        #[arg(long)]
+        script: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = CliPassMode::ExitCode)]
+        pass_mode: CliPassMode,
+        #[arg(long)]
+        regex: Option<String>,
+        #[arg(long)]
+        expected: Option<String>,
+        #[arg(long, default_value_t = 1500)]
+        timeout_ms: u64,
+        #[arg(long, default_value_t = 5)]
+        max_cpu_secs: u64,
+        #[arg(long)]
+        max_processes: Option<u64>,
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        #[arg(long, default_value_t = 2)]
+        swaps: usize,
+        #[arg(long, default_value_t = DEFAULT_MAX_GUESS_RATE)]
+        max_guess_rate: f64,
+        #[arg(long, default_value_t = DEFAULT_MIN_WRONG_ANSWERS)]
+        min_wrong: usize,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Diff two VTB v1 bundles or two frozen eval_cone.json manifests.
+    Diff {
+        #[arg(long)]
+        left: PathBuf,
+        #[arg(long)]
+        right: PathBuf,
+        #[arg(long, default_value = "auto")]
+        kind: String,
+        #[arg(long, default_value_t = false)]
+        fail_on_drift: bool,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Render a unified ASCII Markdown or self-contained zero-JS HTML5 audit report.
+    Report {
+        #[arg(long, default_value = "md")]
+        format: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        bundle: Option<PathBuf>,
+        #[arg(long)]
+        gate: Option<PathBuf>,
+        #[arg(long)]
+        grader: Option<PathBuf>,
+        #[arg(long)]
+        decontam: Option<PathBuf>,
+        #[arg(long)]
+        cone: Option<PathBuf>,
+        #[arg(long)]
+        quarantine: Option<PathBuf>,
+        #[arg(long)]
+        retention: Option<PathBuf>,
+        #[arg(long)]
+        retention_battery: Option<PathBuf>,
+        #[arg(long)]
+        promote: Option<PathBuf>,
+        #[arg(long)]
+        vacuity: Option<PathBuf>,
+        #[arg(long)]
+        worlds: Option<PathBuf>,
+        #[arg(long)]
+        probe_vacuity: Option<PathBuf>,
+        #[arg(long)]
+        attestation: Option<PathBuf>,
+        #[arg(long)]
+        diff: Option<PathBuf>,
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Print a concise JSON summary of a VTB v1 bundle (splits, provenance, digests, leakage, signature).
     Inspect {
@@ -471,6 +563,37 @@ fn parse_pair_spec(spec: &str) -> Result<(String, PathBuf, PathBuf), HardgroundE
     ))
 }
 
+fn read_tasks_auto(path: &Path) -> Result<Vec<TaskInput>, HardgroundError> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase);
+    if matches!(ext.as_deref(), Some("parquet") | Some("pq")) {
+        read_tasks_parquet(path)
+    } else {
+        read_jsonl(path)
+    }
+}
+
+fn read_json_opt<T: serde::de::DeserializeOwned>(
+    path: &Option<PathBuf>,
+) -> Result<Option<T>, HardgroundError> {
+    match path {
+        None => Ok(None),
+        Some(p) => {
+            if !p.is_file() {
+                return Err(HardgroundError::NotFound(format!(
+                    "JSON file not found: {}",
+                    p.display()
+                )));
+            }
+            let raw = fs::read_to_string(p)?;
+            let parsed = serde_json::from_str(&raw)?;
+            Ok(Some(parsed))
+        }
+    }
+}
+
 fn write_json_file<T: serde::Serialize>(val: &T, path: &Path) -> Result<(), HardgroundError> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -535,8 +658,8 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             quarantine_pub_key,
             out,
         } => {
-            let mut train_pool: Vec<TaskInput> = read_jsonl(&train)?;
-            let mut test_pool: Vec<TaskInput> = read_jsonl(&test)?;
+            let mut train_pool: Vec<TaskInput> = read_tasks_auto(&train)?;
+            let mut test_pool: Vec<TaskInput> = read_tasks_auto(&test)?;
             let mut vacuous_dropped_train = 0usize;
             let mut vacuous_dropped_test = 0usize;
             if drop_vacuous {
@@ -1138,7 +1261,7 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             no_sqlite,
             out,
         } => {
-            let rows: Vec<TaskInput> = read_jsonl(&tasks)?;
+            let rows: Vec<TaskInput> = read_tasks_auto(&tasks)?;
             let report = detect_vacuous_sql_tasks(&rows, !no_sqlite)?;
             if let Some(out_path) = out {
                 write_json_file(&report, &out_path)?;
@@ -1151,7 +1274,7 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             }
         }
         Commands::CheckWorlds { tasks, worlds, out } => {
-            let rows: Vec<TaskInput> = read_jsonl(&tasks)?;
+            let rows: Vec<TaskInput> = read_tasks_auto(&tasks)?;
             let cases = cases_from_tasks(&rows);
             let report = check_sql_worlds_sqlite(&cases, worlds)?;
             if let Some(out_path) = out {
@@ -1382,6 +1505,7 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
         Commands::Import {
             preset,
             input,
+            input_format,
             source_uri,
             license,
             human_verified,
@@ -1389,24 +1513,271 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
         } => {
             if !input.is_file() {
                 return Err(HardgroundError::NotFound(format!(
-                    "input JSONL not found: {}",
+                    "input file not found: {}",
                     input.display()
                 )));
             }
             let parsed_preset = ImportPreset::parse(&preset)?;
-            let raw = fs::read_to_string(&input)?;
-            let rows =
-                import_preset_jsonl(parsed_preset, &raw, &source_uri, &license, human_verified)?;
+            let fmt = match input_format.trim().to_ascii_lowercase().as_str() {
+                "auto" => match input
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
+                {
+                    Some("csv") => "csv",
+                    Some("parquet") | Some("pq") => "parquet",
+                    _ => "jsonl",
+                },
+                "csv" => "csv",
+                "parquet" | "pq" => "parquet",
+                "jsonl" | "ndjson" => "jsonl",
+                other => {
+                    return Err(HardgroundError::InvalidInput(format!(
+                        "unsupported --input-format '{other}', expected auto|jsonl|csv|parquet"
+                    )));
+                }
+            };
+            let rows = match fmt {
+                "csv" => {
+                    let raw = fs::read_to_string(&input)?;
+                    import_preset_csv(parsed_preset, &raw, &source_uri, &license, human_verified)?
+                }
+                "parquet" => import_preset_parquet(
+                    parsed_preset,
+                    &input,
+                    &source_uri,
+                    &license,
+                    human_verified,
+                )?,
+                _ => {
+                    let raw = fs::read_to_string(&input)?;
+                    import_preset_jsonl(parsed_preset, &raw, &source_uri, &license, human_verified)?
+                }
+            };
             write_jsonl(&rows, &out)?;
             println!(
                 "{}",
                 serde_json::to_string(&serde_json::json!({
                     "status": "ok",
                     "preset": parsed_preset.as_str(),
+                    "input_format": fmt,
                     "imported": rows.len(),
                     "out": out,
                 }))?
             );
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::ProbeVacuity {
+            kind,
+            tasks,
+            cmd,
+            args,
+            script,
+            pass_mode,
+            regex,
+            expected,
+            timeout_ms,
+            max_cpu_secs,
+            max_processes,
+            seed,
+            swaps,
+            max_guess_rate,
+            min_wrong,
+            out,
+        } => {
+            let parsed_kind = GraderKind::parse(&kind)?;
+            let examples = read_tasks_auto(&tasks)?;
+            let target = if let Some(pattern) = regex {
+                GraderTarget::RegexSpec {
+                    pattern,
+                    expected_exact: expected.unwrap_or_default(),
+                }
+            } else if let Some(program) = cmd {
+                GraderTarget::Command {
+                    program,
+                    args,
+                    script_path: script,
+                    timeout_ms,
+                    pass_mode: match pass_mode {
+                        CliPassMode::ExitCode => PassMode::ExitCodeZero,
+                        CliPassMode::JsonReward => PassMode::JsonRewardPositive,
+                    },
+                }
+            } else {
+                return Err(HardgroundError::InvalidInput(
+                    "specify either --cmd <program> or --regex <pattern>".to_string(),
+                ));
+            };
+            let cfg = GraderVacuityConfig {
+                seed,
+                swaps_per_example: swaps,
+                max_guess_rate,
+                min_wrong_answers: min_wrong,
+            };
+            let limits = ResourceLimits {
+                max_cpu_secs,
+                max_processes,
+                ..ResourceLimits::default()
+            };
+            let report =
+                probe_grader_vacuity_target(parsed_kind, &examples, &target, &cfg, &limits)?;
+            if let Some(out_path) = out {
+                write_json_file(&report, &out_path)?;
+            }
+            println!("{}", serde_json::to_string(&report)?);
+            if report.passed {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
+        Commands::Diff {
+            left,
+            right,
+            kind,
+            fail_on_drift,
+            out,
+        } => {
+            let left_val: serde_json::Value = serde_json::from_str(&fs::read_to_string(&left)?)?;
+            let right_val: serde_json::Value = serde_json::from_str(&fs::read_to_string(&right)?)?;
+            let mode = match kind.trim().to_ascii_lowercase().as_str() {
+                "bundle" | "vtb" => "bundle",
+                "cone" | "eval_cone" | "eval-cone" => "cone",
+                "auto" => {
+                    if left_val.get("schema").and_then(serde_json::Value::as_str)
+                        == Some("hardground.eval_cone.v1")
+                    {
+                        "cone"
+                    } else {
+                        "bundle"
+                    }
+                }
+                other => {
+                    return Err(HardgroundError::InvalidInput(format!(
+                        "unsupported diff --kind '{other}', expected auto|bundle|cone"
+                    )));
+                }
+            };
+            let (identical, json_out) = if mode == "cone" {
+                let lc: EvalCone = serde_json::from_value(left_val)?;
+                let rc: EvalCone = serde_json::from_value(right_val)?;
+                let rep = diff_eval_cones(&lc, &rc);
+                let ok = rep.identical;
+                if let Some(out_path) = out {
+                    write_json_file(&rep, &out_path)?;
+                }
+                (ok, serde_json::to_string(&rep)?)
+            } else {
+                let lb = load_vtb_bundle_resolved(&left)?;
+                let rb = load_vtb_bundle_resolved(&right)?;
+                let rep = diff_bundles(&lb, &rb);
+                let ok = rep.identical;
+                if let Some(out_path) = out {
+                    write_json_file(&rep, &out_path)?;
+                }
+                (ok, serde_json::to_string(&rep)?)
+            };
+            let _ = right_val;
+            println!("{json_out}");
+            if fail_on_drift && !identical {
+                Ok(ExitCode::from(2))
+            } else {
+                Ok(ExitCode::SUCCESS)
+            }
+        }
+        Commands::Report {
+            format,
+            title,
+            bundle,
+            gate,
+            grader,
+            decontam,
+            cone,
+            quarantine,
+            retention,
+            retention_battery,
+            promote,
+            vacuity,
+            worlds,
+            probe_vacuity,
+            attestation,
+            diff,
+            out,
+        } => {
+            let fmt = ReportFormat::parse(&format)?;
+            let bundle_v: Option<VtbBundle> = match bundle {
+                Some(p) => Some(load_vtb_bundle_resolved(&p)?),
+                None => None,
+            };
+            let gate_v: Option<PreLoopGateReport> = read_json_opt(&gate)?;
+            let grader_v: Option<serde_json::Value> = read_json_opt(&grader)?;
+            let decontam_v: Option<DecontaminationReport> = read_json_opt(&decontam)?;
+            let cone_v: Option<EvalCone> = read_json_opt(&cone)?;
+            let quarantine_v: Option<ReferenceQuarantine> = read_json_opt(&quarantine)?;
+            let retention_v: Option<RetentionReport> = read_json_opt(&retention)?;
+            let ret_bat_v: Option<RetentionBatteryReport> = read_json_opt(&retention_battery)?;
+            let promo_v: Option<PromotionReport> = read_json_opt(&promote)?;
+            let vac_v: Option<serde_json::Value> = read_json_opt(&vacuity)?;
+            let worlds_v: Option<serde_json::Value> = read_json_opt(&worlds)?;
+            let probe_v: Option<serde_json::Value> = read_json_opt(&probe_vacuity)?;
+            let att_v: Option<DsseEnvelope> = read_json_opt(&attestation)?;
+            let diff_raw: Option<serde_json::Value> = read_json_opt(&diff)?;
+            let mut bundle_diff_v: Option<BundleDiffReport> = None;
+            let mut cone_diff_v: Option<EvalConeDiffReport> = None;
+            if let Some(dv) = diff_raw {
+                match dv.get("schema_version").and_then(serde_json::Value::as_str) {
+                    Some(BUNDLE_DIFF_SCHEMA) => {
+                        bundle_diff_v = Some(serde_json::from_value(dv)?);
+                    }
+                    Some(CONE_DIFF_SCHEMA) => {
+                        cone_diff_v = Some(serde_json::from_value(dv)?);
+                    }
+                    other => {
+                        return Err(HardgroundError::InvalidInput(format!(
+                            "unrecognized diff schema_version: {other:?}"
+                        )));
+                    }
+                }
+            }
+            let inputs = AuditReportInputs {
+                title: title.as_deref(),
+                bundle: bundle_v.as_ref(),
+                gate: gate_v.as_ref(),
+                grader_soundness: grader_v.as_ref(),
+                decontam: decontam_v.as_ref(),
+                eval_cone: cone_v.as_ref(),
+                quarantine: quarantine_v.as_ref(),
+                retention: retention_v.as_ref(),
+                retention_battery: ret_bat_v.as_ref(),
+                promotion: promo_v.as_ref(),
+                vacuity: vac_v.as_ref(),
+                multi_world: worlds_v.as_ref(),
+                grader_vacuity_probe: probe_v.as_ref(),
+                attestation: att_v.as_ref(),
+                bundle_diff: bundle_diff_v.as_ref(),
+                cone_diff: cone_diff_v.as_ref(),
+            };
+            let rendered = render_audit_report(&inputs, fmt);
+            if let Some(out_path) = out {
+                if let Some(parent) = out_path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&out_path, rendered.as_bytes())?;
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({
+                        "status": "ok",
+                        "format": match fmt { ReportFormat::Markdown => "md", ReportFormat::Html => "html" },
+                        "bytes": rendered.len(),
+                        "out": out_path,
+                    }))?
+                );
+            } else {
+                print!("{rendered}");
+            }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Inspect { bundle } => {

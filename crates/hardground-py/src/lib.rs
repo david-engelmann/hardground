@@ -7,28 +7,32 @@ use hardground_core::curriculum::stp::{
     RolloutRecord, StpConfig, ingest_stp_failures, parse_runner_rollouts_jsonl,
 };
 use hardground_core::{
-    AzrConfig, BenchmarkItem, DEFAULT_ALPHA, DEFAULT_EVALUE_ALPHA, DEFAULT_KL_BUDGET,
-    DEFAULT_MAX_DROP, DEFAULT_MIN_PROMOTION_N, DecontamConfig, DecontaminationReport, DsseEnvelope,
-    DurerExportOptions, EvalCone, ExportFormat, GatePolicy, GraderSoundnessRef, HardgroundError,
-    ImportPreset, PreLoopGateReport, PromotionConfig, ReferenceQuarantine, RetentionBatteryReport,
-    RetentionConfig, SplitConfig, TaskDomain, TaskInput, VtbBundle, alpha_from_z_loss,
-    attach_grader_soundness_ref, blake3_hex, build_eval_cone, build_reference_quarantine,
-    build_vtb_bundle, check_bundle_leakage, claim_test_slice, create_dsse_attestation,
-    decontaminate_bundle, evaluate_pre_loop_gate, evaluate_promotion_jsonl,
-    evaluate_retention_battery, evaluate_retention_jsonl, evaluate_retention_pairs,
-    exact_mcnemar_pvalue, export_bundle, export_durer_with_options, filter_quarantined_tasks,
-    generate_signing_key, import_preset_jsonl, key_id_from_verifying_key, paired_e_value,
-    paired_z_score, parse_benchmark_jsonl, pin_eval_cone, read_test_slice_ledger, row_key,
-    sequential_e_process, sha256_hex, sign_test_p_loss, sign_vtb_bundle, signing_key_from_hex,
-    stouffer_combined_z, synthesize_azr_triplets, verify_decontam_report, verify_dsse_attestation,
-    verify_eval_cone, verify_gate_report, verify_reference_quarantine, verify_vtb_bundle,
-    verify_vtb_bundle_path, verifying_key_from_hex, write_vtb_bundle_sidecar,
+    AuditReportInputs, AzrConfig, BenchmarkItem, BundleDiffReport, DEFAULT_ALPHA,
+    DEFAULT_EVALUE_ALPHA, DEFAULT_KL_BUDGET, DEFAULT_MAX_DROP, DEFAULT_MIN_PROMOTION_N,
+    DecontamConfig, DecontaminationReport, DsseEnvelope, DurerExportOptions, EvalCone,
+    EvalConeDiffReport, ExportFormat, GatePolicy, GraderSoundnessRef, HardgroundError,
+    ImportPreset, PreLoopGateReport, PromotionConfig, PromotionReport, ReferenceQuarantine,
+    ReportFormat, RetentionBatteryReport, RetentionConfig, RetentionReport, SplitConfig,
+    TaskDomain, TaskInput, VtbBundle, alpha_from_z_loss, attach_grader_soundness_ref, blake3_hex,
+    build_eval_cone, build_reference_quarantine, build_vtb_bundle, check_bundle_leakage,
+    claim_test_slice, create_dsse_attestation, decontaminate_bundle, diff_bundles, diff_eval_cones,
+    evaluate_pre_loop_gate, evaluate_promotion_jsonl, evaluate_retention_battery,
+    evaluate_retention_jsonl, evaluate_retention_pairs, exact_mcnemar_pvalue, export_bundle,
+    export_durer_with_options, filter_quarantined_tasks, generate_signing_key, import_preset_csv,
+    import_preset_jsonl, import_preset_parquet, key_id_from_verifying_key, paired_e_value,
+    paired_z_score, parse_benchmark_jsonl, pin_eval_cone, read_tasks_parquet,
+    read_test_slice_ledger, render_audit_report, row_key, sequential_e_process, sha256_hex,
+    sign_test_p_loss, sign_vtb_bundle, signing_key_from_hex, stouffer_combined_z,
+    synthesize_azr_triplets, verify_decontam_report, verify_dsse_attestation, verify_eval_cone,
+    verify_gate_report, verify_reference_quarantine, verify_vtb_bundle, verify_vtb_bundle_path,
+    verifying_key_from_hex, write_vtb_bundle_sidecar,
 };
 use hardground_fuzz::{
-    AuditOptions, DEFAULT_SQL_WORLDS, GraderKind, GraderSoundnessReport, GraderTarget,
-    MutationConfig, PassMode, ResourceLimits, SqlWorldCase, audit_grader_full,
-    check_sql_worlds_sqlite, detect_vacuous_sql_tasks, filter_vacuous_sql_tasks,
-    is_sqlite_available, is_vacuous_sql_rows, verify_grader_report,
+    AuditOptions, DEFAULT_MAX_GUESS_RATE, DEFAULT_MIN_WRONG_ANSWERS, DEFAULT_SQL_WORLDS,
+    GraderKind, GraderSoundnessReport, GraderTarget, GraderVacuityConfig, MutationConfig, PassMode,
+    ResourceLimits, SqlWorldCase, audit_grader_full, check_sql_worlds_sqlite,
+    detect_vacuous_sql_tasks, filter_vacuous_sql_tasks, is_sqlite_available, is_vacuous_sql_rows,
+    probe_grader_vacuity, probe_grader_vacuity_target, verify_grader_report,
 };
 use pyo3::exceptions::{PyFileNotFoundError, PyValueError};
 use pyo3::prelude::*;
@@ -1036,6 +1040,330 @@ fn py_import_preset_jsonl(
     serde_json::to_string(&rows).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
+#[pyfunction]
+#[pyo3(name = "import_preset_csv", signature = (
+    preset,
+    raw_csv,
+    source_uri,
+    license = "unknown",
+    human_verified = false
+))]
+fn py_import_preset_csv(
+    preset: &str,
+    raw_csv: &str,
+    source_uri: &str,
+    license: &str,
+    human_verified: bool,
+) -> PyResult<String> {
+    let parsed = ImportPreset::parse(preset).map_err(map_err)?;
+    let rows =
+        import_preset_csv(parsed, raw_csv, source_uri, license, human_verified).map_err(map_err)?;
+    serde_json::to_string(&rows).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "import_preset_parquet", signature = (
+    preset,
+    path,
+    source_uri,
+    license = "unknown",
+    human_verified = false
+))]
+fn py_import_preset_parquet(
+    preset: &str,
+    path: &str,
+    source_uri: &str,
+    license: &str,
+    human_verified: bool,
+) -> PyResult<String> {
+    let parsed = ImportPreset::parse(preset).map_err(map_err)?;
+    let rows = import_preset_parquet(parsed, Path::new(path), source_uri, license, human_verified)
+        .map_err(map_err)?;
+    serde_json::to_string(&rows).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "read_tasks_parquet_json")]
+fn py_read_tasks_parquet_json(path: &str) -> PyResult<String> {
+    let rows = read_tasks_parquet(Path::new(path)).map_err(map_err)?;
+    serde_json::to_string(&rows).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "diff_bundles_json")]
+fn py_diff_bundles_json(left_json: &str, right_json: &str) -> PyResult<String> {
+    let left: VtbBundle =
+        serde_json::from_str(left_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let right: VtbBundle =
+        serde_json::from_str(right_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let rep = diff_bundles(&left, &right);
+    serde_json::to_string(&rep).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "diff_eval_cones_json")]
+fn py_diff_eval_cones_json(left_json: &str, right_json: &str) -> PyResult<String> {
+    let left: EvalCone =
+        serde_json::from_str(left_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let right: EvalCone =
+        serde_json::from_str(right_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let rep = diff_eval_cones(&left, &right);
+    serde_json::to_string(&rep).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+macro_rules! opt_field {
+    ($obj:expr, $key:expr, $ty:ty) => {
+        match $obj.get($key) {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(serde_json::from_value::<$ty>(v.clone()).map_err(|e| {
+                PyValueError::new_err(format!("invalid report field '{}': {e}", $key))
+            })?),
+        }
+    };
+}
+
+#[pyfunction]
+#[pyo3(name = "render_audit_report_json", signature = (inputs_json, format = "md"))]
+fn py_render_audit_report_json(inputs_json: &str, format: &str) -> PyResult<String> {
+    let fmt = ReportFormat::parse(format).map_err(map_err)?;
+    let obj: Value =
+        serde_json::from_str(inputs_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let title: Option<String> = opt_field!(obj, "title", String);
+    let bundle: Option<VtbBundle> = opt_field!(obj, "bundle", VtbBundle);
+    let gate: Option<PreLoopGateReport> = opt_field!(obj, "gate", PreLoopGateReport);
+    let grader_soundness: Option<Value> = opt_field!(obj, "grader_soundness", Value);
+    let decontam: Option<DecontaminationReport> =
+        opt_field!(obj, "decontam", DecontaminationReport);
+    let eval_cone: Option<EvalCone> = opt_field!(obj, "eval_cone", EvalCone);
+    let quarantine: Option<ReferenceQuarantine> =
+        opt_field!(obj, "quarantine", ReferenceQuarantine);
+    let retention: Option<RetentionReport> = opt_field!(obj, "retention", RetentionReport);
+    let retention_battery: Option<RetentionBatteryReport> =
+        opt_field!(obj, "retention_battery", RetentionBatteryReport);
+    let promotion: Option<PromotionReport> = opt_field!(obj, "promotion", PromotionReport);
+    let vacuity: Option<Value> = opt_field!(obj, "vacuity", Value);
+    let multi_world: Option<Value> = opt_field!(obj, "multi_world", Value);
+    let grader_vacuity_probe: Option<Value> = opt_field!(obj, "grader_vacuity_probe", Value);
+    let attestation: Option<DsseEnvelope> = opt_field!(obj, "attestation", DsseEnvelope);
+    let bundle_diff: Option<BundleDiffReport> = opt_field!(obj, "bundle_diff", BundleDiffReport);
+    let cone_diff: Option<EvalConeDiffReport> = opt_field!(obj, "cone_diff", EvalConeDiffReport);
+
+    let inputs = AuditReportInputs {
+        title: title.as_deref(),
+        bundle: bundle.as_ref(),
+        gate: gate.as_ref(),
+        grader_soundness: grader_soundness.as_ref(),
+        decontam: decontam.as_ref(),
+        eval_cone: eval_cone.as_ref(),
+        quarantine: quarantine.as_ref(),
+        retention: retention.as_ref(),
+        retention_battery: retention_battery.as_ref(),
+        promotion: promotion.as_ref(),
+        vacuity: vacuity.as_ref(),
+        multi_world: multi_world.as_ref(),
+        grader_vacuity_probe: grader_vacuity_probe.as_ref(),
+        attestation: attestation.as_ref(),
+        bundle_diff: bundle_diff.as_ref(),
+        cone_diff: cone_diff.as_ref(),
+    };
+    Ok(render_audit_report(&inputs, fmt))
+}
+
+#[pyfunction]
+#[pyo3(name = "probe_grader_vacuity_callback_json", signature = (
+    kind,
+    tasks_json,
+    callback,
+    seed = 0,
+    swaps_per_example = 2,
+    max_guess_rate = DEFAULT_MAX_GUESS_RATE,
+    min_wrong_answers = DEFAULT_MIN_WRONG_ANSWERS
+))]
+#[allow(clippy::too_many_arguments)]
+fn py_probe_grader_vacuity_callback_json(
+    py: Python<'_>,
+    kind: &str,
+    tasks_json: &str,
+    callback: Bound<'_, PyAny>,
+    seed: u64,
+    swaps_per_example: usize,
+    max_guess_rate: f64,
+    min_wrong_answers: usize,
+) -> PyResult<String> {
+    let parsed_kind = GraderKind::parse(kind).map_err(map_err)?;
+    let tasks: Vec<TaskInput> =
+        serde_json::from_str(tasks_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let json_mod = py.import("json")?;
+    let loads = json_mod.getattr("loads")?;
+    let py_tasks: Vec<Py<PyAny>> = tasks
+        .iter()
+        .map(|t| {
+            let s = serde_json::to_string(t).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            Ok(loads.call1((s,))?.unbind())
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+
+    let cfg = GraderVacuityConfig {
+        seed,
+        swaps_per_example,
+        max_guess_rate,
+        min_wrong_answers,
+    };
+    let mut py_err: Option<PyErr> = None;
+    let id_to_idx: BTreeMap<String, usize> = tasks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let label =
+                t.id.clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("row:{i}"));
+            (label, i)
+        })
+        .collect();
+    let prompt_to_idx: BTreeMap<&str, usize> = tasks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.prompt.as_str(), i))
+        .collect();
+
+    let report = probe_grader_vacuity(parsed_kind, &tasks, &cfg, |task, candidate| {
+        if py_err.is_some() {
+            return false;
+        }
+        let idx = task
+            .id
+            .as_ref()
+            .and_then(|id| id_to_idx.get(id))
+            .copied()
+            .or_else(|| prompt_to_idx.get(task.prompt.as_str()).copied())
+            .unwrap_or(0);
+        match callback
+            .call1((py_tasks[idx].bind(py), candidate))
+            .and_then(|res| res.extract::<bool>())
+        {
+            Ok(v) => v,
+            Err(e) => {
+                py_err = Some(e);
+                false
+            }
+        }
+    })
+    .map_err(map_err)?;
+
+    if let Some(e) = py_err {
+        return Err(e);
+    }
+    serde_json::to_string(&report).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "probe_grader_vacuity_command_json", signature = (
+    kind,
+    tasks_json,
+    program,
+    args,
+    timeout_ms = 1500,
+    pass_mode = "exit_code",
+    max_cpu_secs = 5,
+    max_processes = None,
+    seed = 0,
+    swaps_per_example = 2,
+    max_guess_rate = DEFAULT_MAX_GUESS_RATE,
+    min_wrong_answers = DEFAULT_MIN_WRONG_ANSWERS
+))]
+#[allow(clippy::too_many_arguments)]
+fn py_probe_grader_vacuity_command_json(
+    kind: &str,
+    tasks_json: &str,
+    program: &str,
+    args: Vec<String>,
+    timeout_ms: u64,
+    pass_mode: &str,
+    max_cpu_secs: u64,
+    max_processes: Option<u64>,
+    seed: u64,
+    swaps_per_example: usize,
+    max_guess_rate: f64,
+    min_wrong_answers: usize,
+) -> PyResult<String> {
+    let parsed_kind = GraderKind::parse(kind).map_err(map_err)?;
+    let parsed_pass_mode = match pass_mode.trim().to_ascii_lowercase().as_str() {
+        "exit_code" | "exit-code" => PassMode::ExitCodeZero,
+        "json_reward" | "json-reward" => PassMode::JsonRewardPositive,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unsupported pass_mode '{other}'"
+            )));
+        }
+    };
+    let tasks: Vec<TaskInput> =
+        serde_json::from_str(tasks_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let target = GraderTarget::Command {
+        program: program.to_string(),
+        args,
+        script_path: None,
+        timeout_ms,
+        pass_mode: parsed_pass_mode,
+    };
+    let cfg = GraderVacuityConfig {
+        seed,
+        swaps_per_example,
+        max_guess_rate,
+        min_wrong_answers,
+    };
+    let limits = ResourceLimits {
+        max_cpu_secs,
+        max_processes,
+        ..ResourceLimits::default()
+    };
+    let rep = probe_grader_vacuity_target(parsed_kind, &tasks, &target, &cfg, &limits)
+        .map_err(map_err)?;
+    serde_json::to_string(&rep).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(name = "probe_grader_vacuity_regex_json", signature = (
+    pattern,
+    tasks_json,
+    expected_exact = "",
+    seed = 0,
+    swaps_per_example = 2,
+    max_guess_rate = DEFAULT_MAX_GUESS_RATE,
+    min_wrong_answers = DEFAULT_MIN_WRONG_ANSWERS
+))]
+fn py_probe_grader_vacuity_regex_json(
+    pattern: &str,
+    tasks_json: &str,
+    expected_exact: &str,
+    seed: u64,
+    swaps_per_example: usize,
+    max_guess_rate: f64,
+    min_wrong_answers: usize,
+) -> PyResult<String> {
+    let tasks: Vec<TaskInput> =
+        serde_json::from_str(tasks_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let target = GraderTarget::RegexSpec {
+        pattern: pattern.to_string(),
+        expected_exact: expected_exact.to_string(),
+    };
+    let cfg = GraderVacuityConfig {
+        seed,
+        swaps_per_example,
+        max_guess_rate,
+        min_wrong_answers,
+    };
+    let rep = probe_grader_vacuity_target(
+        GraderKind::JsonRegex,
+        &tasks,
+        &target,
+        &cfg,
+        &ResourceLimits::default(),
+    )
+    .map_err(map_err)?;
+    serde_json::to_string(&rep).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
 #[pymodule]
 fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("LeakageError", py.get_type::<LeakageError>())?;
@@ -1090,5 +1418,14 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_create_dsse_attestation_json, m)?)?;
     m.add_function(wrap_pyfunction!(py_verify_dsse_attestation_json, m)?)?;
     m.add_function(wrap_pyfunction!(py_import_preset_jsonl, m)?)?;
+    m.add_function(wrap_pyfunction!(py_import_preset_csv, m)?)?;
+    m.add_function(wrap_pyfunction!(py_import_preset_parquet, m)?)?;
+    m.add_function(wrap_pyfunction!(py_read_tasks_parquet_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_diff_bundles_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_diff_eval_cones_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_render_audit_report_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_probe_grader_vacuity_callback_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_probe_grader_vacuity_command_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_probe_grader_vacuity_regex_json, m)?)?;
     Ok(())
 }

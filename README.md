@@ -52,7 +52,23 @@ cargo binstall hardground-cli
 cargo install hardground-cli
 ```
 
-Prebuilt release binaries with SHA-256 checksums for Linux (`x86_64-unknown-linux-gnu`) and macOS (`aarch64-apple-darwin`) are attached to each [GitHub Release](https://github.com/david-engelmann/hardground/releases).
+Prebuilt release binaries with SHA-256 checksums for Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) and macOS (`aarch64-apple-darwin`) are attached to each [GitHub Release](https://github.com/david-engelmann/hardground/releases).
+
+### GitHub Action
+
+```yaml
+- uses: david-engelmann/hardground@v1.1.0
+  with:
+    bundle: manifest.vtb.json
+    public-key: pk.hex
+    grader-report: grader_soundness.json
+    decontam-report: decontam.json
+    diff-left: baseline.vtb.json
+    diff-right: manifest.vtb.json
+    fail-on-drift: "true"
+```
+
+Publishes a Markdown audit scorecard directly to `$GITHUB_STEP_SUMMARY` with SHA-256-verified release binaries.
 
 ## Core Capabilities
 
@@ -73,7 +89,8 @@ Prebuilt release binaries with SHA-256 checksums for Linux (`x86_64-unknown-linu
    - Exact one-sided binomial sign-test paired retention with question deduplication and multi-task batteries (`--pair <task>:<base>:<cand>`), eliminating the normal approximation's 3-of-27 false veto.
    - Paired promotion gate (`hardground promote`) combining paired z-score, exact two-sided McNemar p-value, exact one-sided mixture-betting martingale e-values (`E_H0[E] == 1.0`, optional-stopping safe), `sequential_e_process`, Stouffer z combination, KL/TV drift budgets, and retention batteries.
 5. **Preset Importers, Curriculum Synthesis & Open Exporters**:
-   - Built-in JSONL importers (`hardground import --preset {text2sql,gsm8k,mbpp,humaneval,spider}`).
+   - Built-in JSONL, CSV, and Parquet importers (`hardground import --preset {text2sql,gsm8k,mbpp,humaneval,spider}` auto-detects `.jsonl`/`.csv`/`.parquet`; `build`, `check-vacuity`, `check-worlds`, and `probe-vacuity` accept `.parquet` directly).
+   - Multi-domain grader vacuity probing (`hardground probe-vacuity`, Python callable `probe_grader_vacuity`), structural bundle/cone drift checks (`hardground diff --fail-on-drift`), and ASCII Markdown / zero-JS HTML5 scorecards (`hardground report --format md|html`).
    - Execution-grounded `AZR` triplet synthesis (in-process `rusqlite` SQL and pure-Rust JSON kernel checks) and `STP` `0.2 - 0.8` frontier failure ingestion.
    - Open exporters for `durer` (`split_manifest.json`, `eval_cone.json`, `test_slices.json`, optional `--sealed-exam`), `verl` Parquet, `trl` / Hugging Face Datasets, and `jsonl`.
    - JSON Schemas (Draft 2020-12) published under [`schemas/`](schemas/).

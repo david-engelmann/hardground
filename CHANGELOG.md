@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0
+
+- **Reusable GitHub Action & ARM64 Linux CLI**: Added composite [`action.yml`](action.yml) (checksum-verified `hardground-cli` install with `version: source` fallback, bundle/gate/cone/quarantine/vacuity/worlds/retention/promote/diff checks, and `$GITHUB_STEP_SUMMARY` Markdown reporting) and added `aarch64-unknown-linux-gnu` (`ubuntu-24.04-arm`) to `.github/workflows/release.yml`.
+- **Direct CSV & Parquet Ingestion**: Added pure-Rust RFC 4180 CSV parser (`parse_csv_records`, `import_preset_csv`) and zero-new-dependency `arrow`/`parquet` readers (`read_parquet_records`, `import_preset_parquet`, `read_tasks_parquet`) with auto-detection across `hardground import`, `build`, `check-vacuity`, `check-worlds`, and `probe-vacuity`.
+- **Bundle & Eval Cone Diffing (`diff`)**: Added deterministic `diff_bundles` (`hardground.bundle_diff.v1`) and `diff_eval_cones` (`hardground.eval_cone_diff.v1`) plus `hardground diff --left --right [--fail-on-drift]` and Python equivalents.
+- **Unified Audit Reports (`report`)**: Added `render_audit_report` rendering strictly ASCII GitHub-Flavored Markdown and self-contained zero-JS HTML5 scorecards across bundles, gates, grader soundness, decontamination, vacuity, multi-world, retention, promotion, DSSE attestations, and diffs (`hardground report --format md|html`).
+- **CLI & Python Multi-Domain Vacuity Probing (`probe-vacuity`)**: Added `evaluate_target_candidate` and `probe_grader_vacuity_target` in `hardground-fuzz`, `hardground probe-vacuity`, and Python callable/command/regex bindings (`probe_grader_vacuity`, `probe_grader_vacuity_command`, `probe_grader_vacuity_regex`).
+- **Schemas & Strictness**: Added `bundle_diff.v1`, `eval_cone_diff.v1`, and `grader_vacuity_probe.v1` JSON schemas under `schemas/` and updated `CONTRIBUTING.md` with `mypy --strict`.
+
 ## 1.0.0
 
 - **Bundled SQLite & Parallel Execution**: Replaced Python `sqlite3` subprocesses with bundled in-process `rusqlite 0.44` (read-only authorizer + VM step progress handler) and `rayon 1.12` parallelism across `vacuity`, `sql_worlds`, `curriculum/azr`, `leakage`, `splits`, and `decontam`. Added `besides_columns_passed` diagnostic to multi-world SQL equivalence results and `max_processes` (`RLIMIT_NPROC` on Unix) to `ResourceLimits`.

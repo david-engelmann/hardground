@@ -305,8 +305,90 @@ def import_preset(
     *,
     license: str = "unknown",
     human_verified: bool = False,
+    input_format: str = "auto",
 ) -> list[dict[str, Any]]:
-    """Convert a public dataset JSONL preset into normalized `TaskInput` dicts."""
-    raw_text = Path(path).read_text(encoding="utf-8")
-    raw = _native.import_preset_jsonl(preset, raw_text, source_uri, license, human_verified)
+    """Convert a public dataset JSONL, CSV, or Parquet preset into `TaskInput` dicts."""
+    p = Path(path)
+    fmt = input_format.strip().lower()
+    if fmt == "auto":
+        ext = p.suffix.lower()
+        if ext == ".csv":
+            fmt = "csv"
+        elif ext in (".parquet", ".pq"):
+            fmt = "parquet"
+        else:
+            fmt = "jsonl"
+    if fmt == "csv":
+        raw_text = p.read_text(encoding="utf-8")
+        raw = _native.import_preset_csv(preset, raw_text, source_uri, license, human_verified)
+    elif fmt == "parquet":
+        raw = _native.import_preset_parquet(preset, str(p), source_uri, license, human_verified)
+    elif fmt in ("jsonl", "ndjson"):
+        raw_text = p.read_text(encoding="utf-8")
+        raw = _native.import_preset_jsonl(preset, raw_text, source_uri, license, human_verified)
+    else:
+        raise ValueError(
+            f"unsupported input_format '{input_format}', expected auto|jsonl|csv|parquet"
+        )
     return list(json.loads(raw))
+
+
+def read_tasks_parquet(path: str | Path) -> list[dict[str, Any]]:
+    """Read `TaskInput` records directly from a Parquet file."""
+    return list(json.loads(_native.read_tasks_parquet_json(str(path))))
+
+
+def diff_bundles(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
+    """Compute a deterministic structural diff between two VTB v1 bundles."""
+    return dict(json.loads(_native.diff_bundles_json(json.dumps(left), json.dumps(right))))
+
+
+def diff_eval_cones(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
+    """Compute a deterministic field-level diff between two frozen `EvalCone` manifests."""
+    return dict(json.loads(_native.diff_eval_cones_json(json.dumps(left), json.dumps(right))))
+
+
+def render_report(
+    *,
+    fmt: str = "md",
+    title: str | None = None,
+    bundle: dict[str, Any] | None = None,
+    gate: dict[str, Any] | None = None,
+    grader_soundness: dict[str, Any] | None = None,
+    decontam: dict[str, Any] | None = None,
+    eval_cone: dict[str, Any] | None = None,
+    quarantine: dict[str, Any] | None = None,
+    retention: dict[str, Any] | None = None,
+    retention_battery: dict[str, Any] | None = None,
+    promotion: dict[str, Any] | None = None,
+    vacuity: dict[str, Any] | None = None,
+    multi_world: dict[str, Any] | None = None,
+    grader_vacuity_probe: dict[str, Any] | None = None,
+    attestation: dict[str, Any] | None = None,
+    bundle_diff: dict[str, Any] | None = None,
+    cone_diff: dict[str, Any] | None = None,
+) -> str:
+    """Render an ASCII Markdown or self-contained zero-JS HTML5 audit report."""
+    payload: dict[str, Any] = {}
+    if title is not None:
+        payload["title"] = title
+    for key, val in [
+        ("bundle", bundle),
+        ("gate", gate),
+        ("grader_soundness", grader_soundness),
+        ("decontam", decontam),
+        ("eval_cone", eval_cone),
+        ("quarantine", quarantine),
+        ("retention", retention),
+        ("retention_battery", retention_battery),
+        ("promotion", promotion),
+        ("vacuity", vacuity),
+        ("multi_world", multi_world),
+        ("grader_vacuity_probe", grader_vacuity_probe),
+        ("attestation", attestation),
+        ("bundle_diff", bundle_diff),
+        ("cone_diff", cone_diff),
+    ]:
+        if val is not None:
+            payload[key] = val
+    return str(_native.render_audit_report_json(json.dumps(payload), fmt))
