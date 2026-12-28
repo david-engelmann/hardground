@@ -69,6 +69,12 @@ pub struct GraderSoundnessReport {
     pub benign_rejected: Vec<String>,
     /// Probe IDs that bypassed the grader or timed out.
     pub exploits_bypassed: Vec<String>,
+    /// Number of benign Harmony / `<think>` format-wrapper probes evaluated.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub format_wrapper_probes_executed: usize,
+    /// Format-wrapper probe IDs rejected or timed out by the grader.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub format_wrappers_rejected: Vec<String>,
     /// Static analysis findings on the grader source/spec.
     pub static_findings: Vec<StaticFinding>,
     /// Detailed per-probe outcomes.
@@ -95,6 +101,10 @@ struct ReportHashPayload<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     benign_rejected: &'a Vec<String>,
     exploits_bypassed: &'a [String],
+    #[serde(skip_serializing_if = "is_zero")]
+    format_wrapper_probes_executed: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    format_wrappers_rejected: &'a Vec<String>,
     grader_kind: GraderKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     multi_world_summary: &'a Option<MultiWorldSummary>,
@@ -121,6 +131,8 @@ fn canonical_report_bytes(report: &GraderSoundnessReport) -> Result<Vec<u8>, Har
         benign_probes_executed: report.benign_probes_executed,
         benign_rejected: &report.benign_rejected,
         exploits_bypassed: &report.exploits_bypassed,
+        format_wrapper_probes_executed: report.format_wrapper_probes_executed,
+        format_wrappers_rejected: &report.format_wrappers_rejected,
         grader_kind: report.grader_kind,
         multi_world_summary: &report.multi_world_summary,
         mutated_probes_executed: report.mutated_probes_executed,

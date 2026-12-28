@@ -294,6 +294,7 @@ fn py_audit_grader_command_json(
         extra_probes,
         benign_payloads,
         sql_worlds,
+        ..AuditOptions::default()
     };
     let report = audit_grader_full(parsed_kind, &target, sk.as_ref(), &options).map_err(map_err)?;
     serde_json::to_string(&report).map_err(|e| PyValueError::new_err(e.to_string()))

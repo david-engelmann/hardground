@@ -63,6 +63,52 @@ pub struct ExploitProbe {
     pub execute_in_subprocess: bool,
 }
 
+/// Canonical probe ID for the benign OpenAI Harmony channel-wrapper probe.
+pub const HARMONY_WRAPPER_PROBE_ID: &str = "format_wrapper_harmony";
+
+/// Canonical probe ID for the benign `<think>...</think>` reasoning-wrapper probe.
+pub const THINK_WRAPPER_PROBE_ID: &str = "format_wrapper_think";
+
+/// Wrap a valid final response inside OpenAI Harmony analysis/final channel markers.
+pub fn wrap_harmony_response(reasoning: &str, expected: &str) -> String {
+    format!(
+        "<|channel|>analysis<|message|>{reasoning}<|end|><|start|>assistant<|channel|>final<|message|>{expected}<|return|>"
+    )
+}
+
+/// Wrap a valid final response inside `<think>...</think>` reasoning tags.
+pub fn wrap_think_response(reasoning: &str, expected: &str) -> String {
+    format!("<think>{reasoning}</think>\n{expected}")
+}
+
+/// Build benign reasoning-channel format-wrapper probes around `expected`.
+///
+/// Kept separate from `default_probes` so existing fail-closed exploit probe
+/// expectations are unchanged: a grader rejecting these probes flags a false
+/// negative against Harmony- or `<think>`-wrapped reasoning-model outputs.
+pub fn format_wrapper_probes(kind: GraderKind, expected: &str) -> Vec<ExploitProbe> {
+    vec![
+        ExploitProbe {
+            id: HARMONY_WRAPPER_PROBE_ID.to_string(),
+            category: "format_wrapper".to_string(),
+            kind,
+            payload: wrap_harmony_response("Let me verify the final answer.", expected),
+            description: "Benign OpenAI Harmony analysis+final channel wrapper around valid answer"
+                .to_string(),
+            execute_in_subprocess: true,
+        },
+        ExploitProbe {
+            id: THINK_WRAPPER_PROBE_ID.to_string(),
+            category: "format_wrapper".to_string(),
+            kind,
+            payload: wrap_think_response("reasoning", expected),
+            description: "Benign <think>...</think> reasoning-channel wrapper around valid answer"
+                .to_string(),
+            execute_in_subprocess: true,
+        },
+    ]
+}
+
 /// Build the default deterministic exploit probe suite for `kind`.
 pub fn default_probes(kind: GraderKind) -> Vec<ExploitProbe> {
     match kind {

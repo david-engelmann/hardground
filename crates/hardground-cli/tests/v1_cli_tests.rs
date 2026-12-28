@@ -592,3 +592,73 @@ fn cli_v1_1_csv_import_probe_vacuity_diff_and_report() {
     let html = fs::read_to_string(&html_path).unwrap();
     assert!(html.contains("<!DOCTYPE html>") && !html.contains("<script"));
 }
+
+#[test]
+fn cli_tpl1_import_and_audit_grader_format_wrappers() {
+    let dir = tempdir().unwrap();
+    let raw_tpl1 = dir.path().join("tpl1.jsonl");
+    let imported = dir.path().join("tpl1_imported.jsonl");
+    fs::write(
+        &raw_tpl1,
+        concat!(
+            r#"{"id":"t1","prompt":"Double x","reference_program":"def solve(x): return x * 2","test_cases":["assert solve(2) == 4"]}"#,
+            "\n",
+            r#"{"id":"t2","question":"What is 6 * 7?","answer":"42"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let out = Command::new(bin())
+        .args([
+            "import",
+            "--preset",
+            "tpl1",
+            "--in",
+            raw_tpl1.to_str().unwrap(),
+            "--source-uri",
+            "tpl1://cli-test",
+            "--license",
+            "Apache-2.0",
+            "--human-verified",
+            "--out",
+            imported.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let imp_json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(imp_json["preset"], "tpl1");
+    assert_eq!(imp_json["imported"], 2);
+
+    let report_path = dir.path().join("grader_fw.json");
+    let out = Command::new(bin())
+        .args([
+            "audit-grader",
+            "--kind",
+            "json-regex",
+            "--regex",
+            "^42$",
+            "--expected",
+            "42",
+            "--check-format-wrappers",
+            "--out",
+            report_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let stdout_json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(stdout_json["passed"], false);
+    assert_eq!(stdout_json["exploits_bypassed"], serde_json::json!([]));
+    assert_eq!(stdout_json["format_wrapper_probes_executed"], 2);
+    assert_eq!(
+        stdout_json["format_wrappers_rejected"],
+        serde_json::json!(["format_wrapper_harmony", "format_wrapper_think"])
+    );
+    let report_raw = fs::read_to_string(&report_path).unwrap();
+    hardground_core::verify_grader_report_json(&report_raw, None, false).unwrap();
+}

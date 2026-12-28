@@ -241,3 +241,198 @@ fn diff_bundles_cones_and_render_markdown_html_reports() {
     assert!(html.contains("&lt;test&gt;"));
     assert!(!html.contains("<script"));
 }
+
+#[test]
+fn tpl1_preset_imports_jsonl_csv_parquet_and_builds_signed_dsse_bundle() {
+    use hardground_core::{
+        GatePolicy, create_dsse_attestation, evaluate_pre_loop_gate, generate_signing_key,
+        import_preset_jsonl, sign_vtb_bundle, verify_dsse_attestation, verify_vtb_bundle,
+    };
+
+    assert_eq!(ImportPreset::parse("tpl1").unwrap(), ImportPreset::Tpl1);
+    assert_eq!(ImportPreset::parse("TPL-1").unwrap(), ImportPreset::Tpl1);
+    assert_eq!(ImportPreset::parse("tpl_1").unwrap(), ImportPreset::Tpl1);
+    assert_eq!(ImportPreset::Tpl1.as_str(), "tpl1");
+
+    // 1. JSONL: reference_program + test_cases, question + answer (regex metacharacters), numeric answer.
+    let raw_jsonl = concat!(
+        r#"{"id":"p0","prompt":"Return doubled integer input.","reference_program":"def solve(x):\n    return x * 2\n","test_cases":["assert solve(3) == 6"]}"#,
+        "\n",
+        r#"{"task_id":"q1","question":"Compute 1.5 + 2.5.","answer":"4.0"}"#,
+        "\n",
+        r#"{"id":2,"question":"What is 6 * 7?","answer":42}"#,
+        "\n",
+    );
+    let jsonl_tasks = import_preset_jsonl(
+        ImportPreset::Tpl1,
+        raw_jsonl,
+        "tpl1://dataset",
+        "Apache-2.0",
+        true,
+    )
+    .unwrap();
+    assert_eq!(jsonl_tasks.len(), 3);
+    assert_eq!(jsonl_tasks[0].id.as_deref(), Some("tpl1:p0"));
+    assert_eq!(jsonl_tasks[0].domain, TaskDomain::Python);
+    assert_eq!(jsonl_tasks[0].grader.kind, "python_pytest");
+    assert_eq!(
+        jsonl_tasks[0].input_context.as_ref().unwrap()["test_cases"],
+        json!(["assert solve(3) == 6"])
+    );
+    assert_eq!(jsonl_tasks[1].id.as_deref(), Some("tpl1:q1"));
+    assert_eq!(jsonl_tasks[1].domain, TaskDomain::General);
+    assert_eq!(jsonl_tasks[1].grader.kind, "json_regex");
+    assert_eq!(jsonl_tasks[1].grader.spec, r"^4\.0$");
+    assert_eq!(jsonl_tasks[2].id.as_deref(), Some("tpl1:2"));
+    assert_eq!(jsonl_tasks[2].reference, "42");
+
+    // Missing required fields fail closed.
+    assert!(
+        import_preset_jsonl(
+            ImportPreset::Tpl1,
+            r#"{"id":"bad","prompt":"No answer or program"}"#,
+            "tpl1://bad",
+            "MIT",
+            true,
+        )
+        .is_err()
+    );
+    assert!(
+        import_preset_jsonl(
+            ImportPreset::Tpl1,
+            r#"{"id":"bad2","answer":"42"}"#,
+            "tpl1://bad",
+            "MIT",
+            true,
+        )
+        .is_err()
+    );
+
+    // 2. CSV: JSON-encoded test_cases and empty optional test_cases.
+    let raw_csv = concat!(
+        "id,prompt,reference_program,test_cases\n",
+        "c0,\"Square x\",\"def solve(x): return x * x\",\"[\"\"assert solve(4) == 16\"\"]\"\n",
+        "c1,\"Cube x\",\"def solve(x): return x ** 3\",\"\"\n",
+    );
+    let csv_tasks = import_preset_csv(
+        ImportPreset::Tpl1,
+        raw_csv,
+        "csv://tpl1",
+        "Apache-2.0",
+        true,
+    )
+    .unwrap();
+    assert_eq!(csv_tasks.len(), 2);
+    assert_eq!(csv_tasks[0].id.as_deref(), Some("tpl1:c0"));
+    assert_eq!(
+        csv_tasks[0].input_context.as_ref().unwrap()["test_cases"],
+        json!(["assert solve(4) == 16"])
+    );
+    assert!(
+        csv_tasks[1]
+            .input_context
+            .as_ref()
+            .unwrap()
+            .get("test_cases")
+            .is_none()
+    );
+    assert_eq!(csv_tasks[1].grader.spec, "tpl1_program");
+
+    // 3. Parquet: Int64 id, Utf8 prompt/reference_program, List<Utf8> test_cases.
+    let dir = tempdir().unwrap();
+    let pq_path = dir.path().join("tpl1.parquet");
+    let mut tc_builder = ListBuilder::new(StringBuilder::new());
+    tc_builder.values().append_value("assert solve(5) == 25");
+    tc_builder.append(true);
+    let tc_arr: ListArray = tc_builder.finish();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("prompt", DataType::Utf8, false),
+        Field::new("reference_program", DataType::Utf8, false),
+        Field::new(
+            "test_cases",
+            DataType::List(Arc::new(Field::new("item", DataType::Utf8, true))),
+            false,
+        ),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int64Array::from(vec![9i64])) as ArrayRef,
+            Arc::new(StringArray::from(vec!["Return square of n."])) as ArrayRef,
+            Arc::new(StringArray::from(vec!["def solve(n): return n * n"])) as ArrayRef,
+            Arc::new(tc_arr) as ArrayRef,
+        ],
+    )
+    .unwrap();
+    let mut writer = ArrowWriter::try_new(File::create(&pq_path).unwrap(), schema, None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+
+    let pq_tasks = import_preset_parquet(
+        ImportPreset::Tpl1,
+        &pq_path,
+        "pq://tpl1",
+        "Apache-2.0",
+        true,
+    )
+    .unwrap();
+    assert_eq!(pq_tasks.len(), 1);
+    assert_eq!(pq_tasks[0].id.as_deref(), Some("tpl1:9"));
+    assert_eq!(pq_tasks[0].domain, TaskDomain::Python);
+
+    // 4. Signed VTB v1 bundle + DSSE attestation roundtrip.
+    let train_pool: Vec<TaskInput> = (0..6)
+        .map(|i| {
+            let line = format!(
+                r#"{{"id":"tr_{i}","question":"Compute distinct tpl1 alpha_{i} metric plus {i}.","answer":"alpha_out_{i}"}}"#
+            );
+            import_preset_jsonl(ImportPreset::Tpl1, &line, "tpl1://train", "Apache-2.0", true)
+                .unwrap()
+                .pop()
+                .unwrap()
+        })
+        .collect();
+    let test_pool: Vec<TaskInput> = (0..2)
+        .map(|i| {
+            let line = format!(
+                r#"{{"id":"te_{i}","question":"Holdout omega_{i} verification query over vault_{i}.","answer":"omega_out_{i}"}}"#
+            );
+            import_preset_jsonl(ImportPreset::Tpl1, &line, "tpl1://test", "Apache-2.0", true)
+                .unwrap()
+                .pop()
+                .unwrap()
+        })
+        .collect();
+    let cfg = SplitConfig {
+        seed: 3,
+        dev_size: 1,
+        anchor_size: 1,
+        max_cross_split_jaccard: 0.85,
+        ..SplitConfig::default()
+    };
+    let sk = generate_signing_key().unwrap();
+    let vk = sk.verifying_key();
+    let mut bundle =
+        build_vtb_bundle("tpl1-v1", "tpl1_suite", &train_pool, &test_pool, &cfg, None).unwrap();
+    sign_vtb_bundle(&mut bundle, &sk).unwrap();
+    verify_vtb_bundle(&bundle, Some(&vk)).unwrap();
+
+    let gate = evaluate_pre_loop_gate(
+        &bundle,
+        None,
+        None,
+        &GatePolicy {
+            require_bundle_signature: true,
+            require_grader_soundness: false,
+            ..GatePolicy::default()
+        },
+        Some(&vk),
+        Some(&sk),
+    )
+    .unwrap();
+    assert!(gate.passed);
+    let env = create_dsse_attestation(&bundle, &gate, None, None, &sk).unwrap();
+    let stmt = verify_dsse_attestation(&env, &vk).unwrap();
+    assert_eq!(stmt.subject.len(), 2);
+}

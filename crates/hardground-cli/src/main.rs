@@ -130,6 +130,8 @@ enum Commands {
         #[arg(long = "benign")]
         benign_payloads: Vec<String>,
         #[arg(long, default_value_t = false)]
+        check_format_wrappers: bool,
+        #[arg(long, default_value_t = false)]
         drop_vacuous: bool,
         #[arg(long, default_value_t = DEFAULT_SQL_WORLDS)]
         worlds: usize,
@@ -357,7 +359,7 @@ enum Commands {
         #[arg(long)]
         public_key: PathBuf,
     },
-    /// Convert a public dataset JSONL/CSV/Parquet preset (text2sql, gsm8k, mbpp, humaneval, spider) to TaskInput JSONL.
+    /// Convert a public dataset JSONL/CSV/Parquet preset (text2sql, gsm8k, mbpp, humaneval, spider, tpl1) to TaskInput JSONL.
     Import {
         #[arg(long)]
         preset: String,
@@ -781,6 +783,7 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             max_cpu_secs,
             extra_probes,
             benign_payloads,
+            check_format_wrappers,
             drop_vacuous,
             worlds,
             tasks,
@@ -788,6 +791,11 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             out,
         } => {
             let parsed_kind = GraderKind::parse(&kind)?;
+            let format_wrapper_expected = if check_format_wrappers {
+                expected.clone()
+            } else {
+                None
+            };
             let target = if let Some(pattern) = regex {
                 let expected_exact = expected.ok_or_else(|| {
                     HardgroundError::InvalidInput(
@@ -832,6 +840,8 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                 extra_probes,
                 benign_payloads,
                 sql_worlds: Some(worlds),
+                check_format_wrappers,
+                format_wrapper_expected,
             };
             let mut report = audit_grader_full(parsed_kind, &target, None, &options)?;
             if let Some(tasks_path) = tasks {
@@ -875,6 +885,8 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                     "benign_probes_executed": report.benign_probes_executed,
                     "benign_rejected": report.benign_rejected,
                     "exploits_bypassed": report.exploits_bypassed,
+                    "format_wrapper_probes_executed": report.format_wrapper_probes_executed,
+                    "format_wrappers_rejected": report.format_wrappers_rejected,
                     "vacuity_summary": report.vacuity_summary,
                     "multi_world_summary": report.multi_world_summary,
                     "report_sha256": report.report_sha256,

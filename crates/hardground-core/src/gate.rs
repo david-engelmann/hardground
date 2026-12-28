@@ -175,6 +175,10 @@ struct RawGraderSoundnessReport {
     #[serde(default)]
     benign_rejected: Vec<String>,
     exploits_bypassed: Vec<String>,
+    #[serde(default)]
+    format_wrapper_probes_executed: usize,
+    #[serde(default)]
+    format_wrappers_rejected: Vec<String>,
     static_findings: Vec<GraderStaticFindingView>,
     probe_outcomes: Vec<GraderProbeOutcomeView>,
     #[serde(default)]
@@ -194,6 +198,10 @@ struct GraderReportHashView<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     benign_rejected: &'a Vec<String>,
     exploits_bypassed: &'a [String],
+    #[serde(skip_serializing_if = "is_zero")]
+    format_wrapper_probes_executed: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    format_wrappers_rejected: &'a Vec<String>,
     grader_kind: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     multi_world_summary: &'a Option<MultiWorldSummaryView>,
@@ -228,6 +236,8 @@ pub fn verify_grader_report_json(
         benign_probes_executed: raw.benign_probes_executed,
         benign_rejected: &raw.benign_rejected,
         exploits_bypassed: &raw.exploits_bypassed,
+        format_wrapper_probes_executed: raw.format_wrapper_probes_executed,
+        format_wrappers_rejected: &raw.format_wrappers_rejected,
         grader_kind: &raw.grader_kind,
         multi_world_summary: &raw.multi_world_summary,
         mutated_probes_executed: raw.mutated_probes_executed,

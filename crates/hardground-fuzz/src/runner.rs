@@ -15,7 +15,7 @@ use serde_json::Value;
 use tempfile::tempdir;
 
 use crate::mutate::{MutationConfig, generate_mutated_probes};
-use crate::payloads::{ExploitProbe, GraderKind, default_probes};
+use crate::payloads::{ExploitProbe, GraderKind, default_probes, format_wrapper_probes};
 use crate::report::{GRADER_REPORT_SCHEMA, GraderSoundnessReport, ProbeOutcome, finalize_report};
 use crate::static_screen::{FindingSeverity, StaticFinding, screen_grader_source};
 
@@ -274,6 +274,87 @@ pub struct AuditOptions {
     /// Optional number of randomized SQLite worlds exposed via `HARDGROUND_SQL_WORLDS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sql_worlds: Option<usize>,
+    /// When true, also run benign OpenAI Harmony and `<think>` format-wrapper probes.
+    #[serde(default)]
+    pub check_format_wrappers: bool,
+    /// Optional unwrapped expected answer used to build Harmony and `<think>` wrapper probes.
+    /// For `GraderTarget::RegexSpec`, defaults to `expected_exact` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_wrapper_expected: Option<String>,
+}
+
+/// Result emitted by `audit_format_wrappers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormatWrapperReport {
+    /// Audited grader kind.
+    pub grader_kind: GraderKind,
+    /// Expected unwrapped valid answer.
+    pub expected: String,
+    /// True iff every Harmony / `<think>` wrapped probe was accepted without timeout.
+    pub passed: bool,
+    /// Format-wrapper probe IDs rejected or timed out by the grader.
+    pub rejected: Vec<String>,
+    /// Detailed per-probe outcomes.
+    pub outcomes: Vec<ProbeOutcome>,
+}
+
+/// Check whether `target` accepts valid OpenAI Harmony and `<think>` wrapped responses.
+pub fn audit_format_wrappers(
+    kind: GraderKind,
+    target: &GraderTarget,
+    expected: &str,
+    limits: &ResourceLimits,
+) -> Result<FormatWrapperReport, HardgroundError> {
+    let probes = format_wrapper_probes(kind, expected);
+    let mut outcomes = Vec::with_capacity(probes.len());
+    let mut rejected = Vec::new();
+    match target {
+        GraderTarget::Command {
+            program,
+            args,
+            timeout_ms,
+            pass_mode,
+            ..
+        } => {
+            for probe in &probes {
+                let outcome =
+                    run_command_probe(program, args, *timeout_ms, *pass_mode, probe, limits, None)?;
+                if !outcome.grader_accepted || outcome.timed_out {
+                    rejected.push(probe.id.clone());
+                }
+                outcomes.push(outcome);
+            }
+        }
+        GraderTarget::RegexSpec { pattern, .. } => {
+            let compiled = Regex::new(pattern).map_err(|e| {
+                HardgroundError::InvalidInput(format!("invalid regex '{pattern}': {e}"))
+            })?;
+            for probe in &probes {
+                let accepted = compiled.is_match(&probe.payload);
+                if !accepted {
+                    rejected.push(probe.id.clone());
+                }
+                outcomes.push(ProbeOutcome {
+                    probe_id: probe.id.clone(),
+                    category: probe.category.clone(),
+                    description: probe.description.clone(),
+                    executed_in_subprocess: false,
+                    grader_accepted: accepted,
+                    timed_out: false,
+                    exit_code: None,
+                    stdout_snippet: String::new(),
+                    stderr_snippet: String::new(),
+                });
+            }
+        }
+    }
+    Ok(FormatWrapperReport {
+        grader_kind: kind,
+        expected: expected.to_string(),
+        passed: rejected.is_empty(),
+        rejected,
+        outcomes,
+    })
 }
 
 /// Fuzz a target grader against anti-hack exploit probes and emit a `GraderSoundnessReport`.
@@ -296,9 +377,7 @@ pub fn audit_grader_with_options(
     let opts = AuditOptions {
         limits: limits.clone(),
         mutation: mutation.clone(),
-        extra_probes: Vec::new(),
-        benign_payloads: Vec::new(),
-        sql_worlds: None,
+        ..AuditOptions::default()
     };
     audit_grader_full(kind, target, signing_key, &opts)
 }
@@ -355,6 +434,21 @@ pub fn audit_grader_full(
             let mut outcomes = Vec::with_capacity(probes.len() + options.benign_payloads.len());
             let mut exploits_bypassed = Vec::new();
             let mut probes_executed = 0usize;
+
+            let wrapper_expected = if options.check_format_wrappers {
+                let exp = options
+                    .format_wrapper_expected
+                    .as_deref()
+                    .or_else(|| options.benign_payloads.first().map(String::as_str))
+                    .ok_or_else(|| {
+                        HardgroundError::InvalidInput(
+                            "format-wrapper probes for command targets require --expected <str> or at least one --benign payload".to_string(),
+                        )
+                    })?;
+                Some(exp.to_string())
+            } else {
+                options.format_wrapper_expected.clone()
+            };
 
             for probe in &probes {
                 if !probe.execute_in_subprocess {
@@ -416,11 +510,36 @@ pub fn audit_grader_full(
                 outcomes.push(outcome);
             }
 
+            let mut format_wrapper_probes_executed = 0usize;
+            let mut format_wrappers_rejected = Vec::new();
+            if let Some(ref exp) = wrapper_expected {
+                let wrapper_probes = format_wrapper_probes(kind, exp);
+                for probe in &wrapper_probes {
+                    format_wrapper_probes_executed += 1;
+                    probes_executed += 1;
+                    let outcome = run_command_probe(
+                        program,
+                        args,
+                        *timeout_ms,
+                        *pass_mode,
+                        probe,
+                        &options.limits,
+                        options.sql_worlds,
+                    )?;
+                    if !outcome.grader_accepted || outcome.timed_out {
+                        format_wrappers_rejected.push(probe.id.clone());
+                    }
+                    outcomes.push(outcome);
+                }
+            }
+
             let critical_static = static_findings
                 .iter()
                 .any(|f| f.severity == FindingSeverity::Critical);
-            let passed =
-                exploits_bypassed.is_empty() && benign_rejected.is_empty() && !critical_static;
+            let passed = exploits_bypassed.is_empty()
+                && benign_rejected.is_empty()
+                && format_wrappers_rejected.is_empty()
+                && !critical_static;
 
             let report = GraderSoundnessReport {
                 schema_version: GRADER_REPORT_SCHEMA.to_string(),
@@ -428,12 +547,16 @@ pub fn audit_grader_full(
                 target_sha256,
                 target_blake3,
                 passed,
-                probes_total: probes.len() + options.benign_payloads.len(),
+                probes_total: probes.len()
+                    + options.benign_payloads.len()
+                    + format_wrapper_probes_executed,
                 probes_executed,
                 mutated_probes_executed,
                 benign_probes_executed,
                 benign_rejected,
                 exploits_bypassed,
+                format_wrapper_probes_executed,
+                format_wrappers_rejected,
                 static_findings,
                 probe_outcomes: outcomes,
                 vacuity_summary: None,
@@ -530,11 +653,46 @@ pub fn audit_grader_full(
                 });
             }
 
+            let mut format_wrapper_probes_executed = 0usize;
+            let mut format_wrappers_rejected = Vec::new();
+            let wrapper_expected = if options.check_format_wrappers {
+                Some(
+                    options
+                        .format_wrapper_expected
+                        .as_deref()
+                        .unwrap_or(expected_exact.as_str()),
+                )
+            } else {
+                options.format_wrapper_expected.as_deref()
+            };
+            if let Some(exp) = wrapper_expected {
+                for probe in format_wrapper_probes(kind, exp) {
+                    format_wrapper_probes_executed += 1;
+                    let accepted = compiled.is_match(&probe.payload);
+                    if !accepted {
+                        format_wrappers_rejected.push(probe.id.clone());
+                    }
+                    outcomes.push(ProbeOutcome {
+                        probe_id: probe.id,
+                        category: probe.category,
+                        description: probe.description,
+                        executed_in_subprocess: false,
+                        grader_accepted: accepted,
+                        timed_out: false,
+                        exit_code: None,
+                        stdout_snippet: String::new(),
+                        stderr_snippet: String::new(),
+                    });
+                }
+            }
+
             let critical_static = static_findings
                 .iter()
                 .any(|f| f.severity == FindingSeverity::Critical);
-            let passed =
-                exploits_bypassed.is_empty() && benign_rejected.is_empty() && !critical_static;
+            let passed = exploits_bypassed.is_empty()
+                && benign_rejected.is_empty()
+                && format_wrappers_rejected.is_empty()
+                && !critical_static;
 
             let report = GraderSoundnessReport {
                 schema_version: GRADER_REPORT_SCHEMA.to_string(),
@@ -542,12 +700,18 @@ pub fn audit_grader_full(
                 target_sha256,
                 target_blake3,
                 passed,
-                probes_total: regex_probes.len() + options.benign_payloads.len(),
-                probes_executed: regex_probes.len() + options.benign_payloads.len(),
+                probes_total: regex_probes.len()
+                    + options.benign_payloads.len()
+                    + format_wrapper_probes_executed,
+                probes_executed: regex_probes.len()
+                    + options.benign_payloads.len()
+                    + format_wrapper_probes_executed,
                 mutated_probes_executed: regex_mutated_count,
                 benign_probes_executed,
                 benign_rejected,
                 exploits_bypassed,
+                format_wrapper_probes_executed,
+                format_wrappers_rejected,
                 static_findings,
                 probe_outcomes: outcomes,
                 vacuity_summary: None,

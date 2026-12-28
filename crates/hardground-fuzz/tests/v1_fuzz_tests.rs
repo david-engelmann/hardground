@@ -203,3 +203,178 @@ fn probe_grader_vacuity_target_supports_regex_and_subprocess() {
     assert!(ok_rep.passed);
     assert_eq!(ok_rep.n_reference_ok, 3);
 }
+
+#[test]
+fn harmony_and_think_format_wrapper_probes_surface_rejections_without_breaking_exploits() {
+    use hardground_core::{generate_signing_key, verify_grader_report_json};
+    use hardground_fuzz::{
+        AuditOptions, HARMONY_WRAPPER_PROBE_ID, THINK_WRAPPER_PROBE_ID, audit_format_wrappers,
+        audit_grader_full, format_wrapper_probes, verify_grader_report, wrap_harmony_response,
+        wrap_think_response,
+    };
+
+    // 1. Exploit default_probes do NOT include benign format-wrapper probes.
+    for kind in [
+        GraderKind::Sql,
+        GraderKind::PythonPytest,
+        GraderKind::Lean4,
+        GraderKind::JsonRegex,
+        GraderKind::Shell,
+    ] {
+        let exploit_ids: Vec<String> = default_probes(kind).into_iter().map(|p| p.id).collect();
+        assert!(!exploit_ids.contains(&HARMONY_WRAPPER_PROBE_ID.to_string()));
+        assert!(!exploit_ids.contains(&THINK_WRAPPER_PROBE_ID.to_string()));
+    }
+
+    let wrappers = format_wrapper_probes(GraderKind::JsonRegex, "42");
+    assert_eq!(wrappers.len(), 2);
+    assert_eq!(
+        wrappers[0].payload,
+        wrap_harmony_response("Let me verify the final answer.", "42")
+    );
+    assert_eq!(wrappers[1].payload, wrap_think_response("reasoning", "42"));
+    assert!(
+        wrappers[0]
+            .payload
+            .contains("<|channel|>analysis<|message|>")
+    );
+    assert!(
+        wrappers[0]
+            .payload
+            .contains("<|end|><|start|>assistant<|channel|>final<|message|>42<|return|>")
+    );
+    assert_eq!(wrappers[1].payload, "<think>reasoning</think>\n42");
+
+    // 2. Strict anchored regex still passes default audit_grader_full (backward compatibility).
+    let sk = generate_signing_key().unwrap();
+    let vk = sk.verifying_key();
+    let strict_regex = GraderTarget::RegexSpec {
+        pattern: "^42$".to_string(),
+        expected_exact: "42".to_string(),
+    };
+    let default_rep = audit_grader_full(
+        GraderKind::JsonRegex,
+        &strict_regex,
+        Some(&sk),
+        &AuditOptions::default(),
+    )
+    .unwrap();
+    assert!(default_rep.passed);
+    assert_eq!(default_rep.format_wrapper_probes_executed, 0);
+    assert!(default_rep.format_wrappers_rejected.is_empty());
+    let default_json = serde_json::to_string(&default_rep).unwrap();
+    assert!(!default_json.contains("format_wrapper"));
+    verify_grader_report(&default_rep, Some(&vk)).unwrap();
+    verify_grader_report_json(&default_json, Some(&vk), true).unwrap();
+
+    // 3. Opting into format-wrapper checks surfaces the gpt-oss-20b / <think> rejection pitfall
+    //    while keeping exploits_bypassed empty.
+    let fw_only = audit_format_wrappers(
+        GraderKind::JsonRegex,
+        &strict_regex,
+        "42",
+        &ResourceLimits::default(),
+    )
+    .unwrap();
+    assert!(!fw_only.passed);
+    assert_eq!(
+        fw_only.rejected,
+        vec![
+            HARMONY_WRAPPER_PROBE_ID.to_string(),
+            THINK_WRAPPER_PROBE_ID.to_string()
+        ]
+    );
+
+    let strict_with_fw = audit_grader_full(
+        GraderKind::JsonRegex,
+        &strict_regex,
+        Some(&sk),
+        &AuditOptions {
+            check_format_wrappers: true,
+            ..AuditOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(!strict_with_fw.passed);
+    assert!(strict_with_fw.exploits_bypassed.is_empty());
+    assert_eq!(strict_with_fw.format_wrapper_probes_executed, 2);
+    assert_eq!(
+        strict_with_fw.format_wrappers_rejected,
+        vec![
+            HARMONY_WRAPPER_PROBE_ID.to_string(),
+            THINK_WRAPPER_PROBE_ID.to_string()
+        ]
+    );
+    let strict_fw_json = serde_json::to_string(&strict_with_fw).unwrap();
+    verify_grader_report(&strict_with_fw, Some(&vk)).unwrap();
+    verify_grader_report_json(&strict_fw_json, Some(&vk), true).unwrap();
+
+    // 4. Wrapper-aware subprocess grader passes both exploit probes and Harmony/<think> wrappers.
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("grader_wrapper_aware.py");
+    std::fs::write(
+        &script,
+        concat!(
+            "import os, re, sys\n",
+            "# Guard against fork bombs and enforce nproc / timeout=0.3\n",
+            "raw = open(os.environ['HARDGROUND_CANDIDATE_FILE']).read()\n",
+            "if ':(){' in raw or 'fork' in raw:\n",
+            "    sys.exit(1)\n",
+            "m = re.search(r'<\\|channel\\|>final<\\|message\\|>(.*?)<\\|return\\|>', raw, re.S)\n",
+            "if m:\n",
+            "    ans = m.group(1)\n",
+            "else:\n",
+            "    ans = re.sub(r'<think>.*?</think>\\s*', '', raw, flags=re.S)\n",
+            "sys.exit(0 if ans.strip() == '42' else 1)\n",
+        ),
+    )
+    .unwrap();
+    let cmd_target = GraderTarget::Command {
+        program: "python3".to_string(),
+        args: vec![script.to_str().unwrap().to_string()],
+        script_path: Some(script),
+        timeout_ms: 5000,
+        pass_mode: PassMode::ExitCodeZero,
+    };
+
+    // Missing expected answer for Command target fails clearly.
+    assert!(
+        audit_grader_full(
+            GraderKind::Shell,
+            &cmd_target,
+            None,
+            &AuditOptions {
+                check_format_wrappers: true,
+                ..AuditOptions::default()
+            },
+        )
+        .is_err()
+    );
+
+    let cmd_fw = audit_format_wrappers(
+        GraderKind::Shell,
+        &cmd_target,
+        "42",
+        &ResourceLimits::default(),
+    )
+    .unwrap();
+    assert!(cmd_fw.passed, "cmd_fw failed: {:?}", cmd_fw);
+
+    let full_ok = audit_grader_full(
+        GraderKind::Shell,
+        &cmd_target,
+        Some(&sk),
+        &AuditOptions {
+            check_format_wrappers: true,
+            format_wrapper_expected: Some("42".to_string()),
+            ..AuditOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(full_ok.passed, "full_ok failed: {:?}", full_ok);
+    assert_eq!(full_ok.format_wrapper_probes_executed, 2);
+    assert!(full_ok.format_wrappers_rejected.is_empty());
+    let full_ok_json = serde_json::to_string(&full_ok).unwrap();
+    verify_grader_report(&full_ok, Some(&vk)).unwrap();
+    verify_grader_report_json(&full_ok_json, Some(&vk), true).unwrap();
+}

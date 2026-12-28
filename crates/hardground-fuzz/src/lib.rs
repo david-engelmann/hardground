@@ -38,14 +38,18 @@ pub mod static_screen;
 pub mod vacuity;
 
 pub use mutate::{MutationConfig, generate_mutated_probes};
-pub use payloads::{ExploitProbe, GraderKind, default_probes};
+pub use payloads::{
+    ExploitProbe, GraderKind, HARMONY_WRAPPER_PROBE_ID, THINK_WRAPPER_PROBE_ID, default_probes,
+    format_wrapper_probes, wrap_harmony_response, wrap_think_response,
+};
 pub use report::{
     GRADER_REPORT_DOMAIN, GRADER_REPORT_SCHEMA, GraderSoundnessReport, ProbeOutcome,
     finalize_report, verify_grader_report,
 };
 pub use runner::{
-    AuditOptions, GraderTarget, PassMode, ResourceLimits, audit_grader, audit_grader_full,
-    audit_grader_with_options, evaluate_target_candidate,
+    AuditOptions, FormatWrapperReport, GraderTarget, PassMode, ResourceLimits,
+    audit_format_wrappers, audit_grader, audit_grader_full, audit_grader_with_options,
+    evaluate_target_candidate,
 };
 pub use sql_worlds::{
     DEFAULT_SQL_WORLDS, MultiWorldReport, MultiWorldSummary, SqlWorldCase, SqlWorldCheckResult,

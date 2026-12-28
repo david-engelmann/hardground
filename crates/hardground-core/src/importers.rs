@@ -31,6 +31,8 @@ pub enum ImportPreset {
     HumanEval,
     /// `spider` schema (`question`, `query`, `db_id`, optional `sql_context`).
     Spider,
+    /// `TPL-1` schema (`id`, `prompt`/`question`, `reference_program`/`answer`, optional `test_cases`).
+    Tpl1,
 }
 
 impl ImportPreset {
@@ -42,8 +44,9 @@ impl ImportPreset {
             "mbpp" => Ok(Self::Mbpp),
             "humaneval" | "human_eval" | "human-eval" => Ok(Self::HumanEval),
             "spider" => Ok(Self::Spider),
+            "tpl1" | "tpl-1" | "tpl_1" => Ok(Self::Tpl1),
             other => Err(HardgroundError::InvalidInput(format!(
-                "unsupported import preset '{other}', expected one of: text2sql, gsm8k, mbpp, humaneval, spider"
+                "unsupported import preset '{other}', expected one of: text2sql, gsm8k, mbpp, humaneval, spider, tpl1"
             ))),
         }
     }
@@ -56,6 +59,7 @@ impl ImportPreset {
             Self::Mbpp => "mbpp",
             Self::HumanEval => "humaneval",
             Self::Spider => "spider",
+            Self::Tpl1 => "tpl1",
         }
     }
 }
@@ -92,6 +96,65 @@ fn optional_id(obj: &Map<String, Value>, prefix: &str, row_idx: usize) -> String
         }
     }
     format!("{prefix}:{row_idx}")
+}
+
+fn escape_regex_literal(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(
+            ch,
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn require_tpl1_reference(
+    obj: &Map<String, Value>,
+    preset: ImportPreset,
+    row_idx: usize,
+) -> Result<(String, bool), HardgroundError> {
+    for k in ["reference_program", "answer", "reference"] {
+        if let Some(v) = obj.get(k) {
+            match v {
+                Value::String(s) if !s.trim().is_empty() => {
+                    let is_program = k == "reference_program";
+                    let val = if is_program {
+                        s.to_string()
+                    } else {
+                        s.trim().to_string()
+                    };
+                    return Ok((val, is_program));
+                }
+                Value::Number(n) => return Ok((n.to_string(), false)),
+                Value::Bool(b) => return Ok((b.to_string(), false)),
+                _ => {}
+            }
+        }
+    }
+    Err(HardgroundError::InvalidInput(format!(
+        "{} import line {} missing required field (one of: reference_program, answer, reference)",
+        preset.as_str(),
+        row_idx + 1,
+    )))
+}
+
+fn optional_tpl1_test_cases(obj: &Map<String, Value>) -> Option<Value> {
+    match obj.get("test_cases") {
+        Some(Value::Null) | None => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(serde_json::from_str::<Value>(trimmed).unwrap_or_else(|_| json!([trimmed])))
+            }
+        }
+        Some(other) => Some(other.clone()),
+    }
 }
 
 fn task_from_preset_map(
@@ -224,6 +287,54 @@ fn task_from_preset_map(
                 input_context: Some(ctx),
                 reference: query.to_string(),
                 grader: GraderSpec::new("sql", format!("spider:{db_id}"), 2000),
+                provenance,
+            }
+        }
+        ImportPreset::Tpl1 => {
+            let prompt = require_str(obj, &["prompt", "question"], preset, row_idx)?;
+            let (reference, is_program) = require_tpl1_reference(obj, preset, row_idx)?;
+            let test_cases = optional_tpl1_test_cases(obj);
+            let mut ctx = Map::new();
+            if is_program {
+                ctx.insert(
+                    "reference_program".to_string(),
+                    Value::String(reference.clone()),
+                );
+                if let Some(ans) = obj.get("answer").filter(|v| !v.is_null()) {
+                    ctx.insert("answer".to_string(), ans.clone());
+                }
+            } else {
+                ctx.insert("answer".to_string(), Value::String(reference.clone()));
+            }
+            if let Some(ref tc) = test_cases {
+                ctx.insert("test_cases".to_string(), tc.clone());
+            }
+            let (domain, grader) = if is_program {
+                let spec = match &test_cases {
+                    Some(tc) => serde_json::to_string(tc)?,
+                    None => "tpl1_program".to_string(),
+                };
+                (
+                    TaskDomain::Python,
+                    GraderSpec::new("python_pytest", spec, 3000),
+                )
+            } else {
+                (
+                    TaskDomain::General,
+                    GraderSpec::new(
+                        "json_regex",
+                        format!("^{}$", escape_regex_literal(reference.trim())),
+                        1000,
+                    ),
+                )
+            };
+            TaskInput {
+                id: Some(optional_id(obj, "tpl1", row_idx)),
+                domain,
+                prompt: prompt.trim().to_string(),
+                input_context: Some(Value::Object(ctx)),
+                reference,
+                grader,
                 provenance,
             }
         }
