@@ -314,10 +314,7 @@ fn task_from_preset_map(
                     Some(tc) => serde_json::to_string(tc)?,
                     None => "tpl1_program".to_string(),
                 };
-                (
-                    TaskDomain::Python,
-                    GraderSpec::new("python_pytest", spec, 3000),
-                )
+                (TaskDomain::General, GraderSpec::new("tpl1", spec, 3000))
             } else {
                 (
                     TaskDomain::General,

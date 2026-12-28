@@ -601,7 +601,7 @@ fn cli_tpl1_import_and_audit_grader_format_wrappers() {
     fs::write(
         &raw_tpl1,
         concat!(
-            r#"{"id":"t1","prompt":"Double x","reference_program":"def solve(x): return x * 2","test_cases":["assert solve(2) == 4"]}"#,
+            r#"{"id":"t1","prompt":"Write a TPL-1 rule policy: allow if flagged and score < 35; hold if silver and score >= 67; else std.","reference_program":"WHEN flagged == true AND score < 35 => TAG allow; WHEN tier == silver AND score >= 67 => TAG hold; ELSE => TAG std"}"#,
             "\n",
             r#"{"id":"t2","question":"What is 6 * 7?","answer":"42"}"#,
             "\n",
@@ -633,6 +633,240 @@ fn cli_tpl1_import_and_audit_grader_format_wrappers() {
     let imp_json: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(imp_json["preset"], "tpl1");
     assert_eq!(imp_json["imported"], 2);
+
+    let imported_rows: Vec<Value> = fs::read_to_string(&imported)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(imported_rows[0]["domain"], "general");
+    assert_eq!(imported_rows[0]["grader"]["kind"], "tpl1");
+    assert_eq!(imported_rows[1]["domain"], "general");
+    assert_eq!(imported_rows[1]["grader"]["kind"], "json_regex");
+
+    // End-to-end TPL-1 bundle build with --max-jaccard 1.0, verify, and duplicate rejection.
+    let sk = dir.path().join("sk.hex");
+    let pk = dir.path().join("pk.hex");
+    let status = Command::new(bin())
+        .args([
+            "keygen",
+            "--out-secret",
+            sk.to_str().unwrap(),
+            "--out-public",
+            pk.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let train_programs = [
+        (
+            "flagged == true AND score < 35",
+            "allow",
+            "tier == silver AND score >= 67",
+            "hold",
+            "std",
+        ),
+        (
+            "flagged == false AND score < 25",
+            "allow",
+            "tier == bronze AND score >= 80",
+            "review",
+            "std",
+        ),
+        (
+            "flagged == true AND score < 40",
+            "allow",
+            "tier == gold AND score >= 75",
+            "hold",
+            "std",
+        ),
+        (
+            "flagged == false AND score < 30",
+            "pass",
+            "tier == silver AND score >= 70",
+            "deny",
+            "std",
+        ),
+        (
+            "flagged == true AND score < 20",
+            "pass",
+            "tier == bronze AND score >= 85",
+            "hold",
+            "std",
+        ),
+        (
+            "flagged == false AND score < 45",
+            "allow",
+            "tier == gold AND score >= 60",
+            "review",
+            "std",
+        ),
+    ];
+    let test_programs = [
+        (
+            "flagged == true AND score < 33",
+            "allow",
+            "tier == silver AND score >= 69",
+            "hold",
+            "std",
+        ),
+        (
+            "flagged == false AND score < 28",
+            "pass",
+            "tier == gold AND score >= 82",
+            "review",
+            "std",
+        ),
+    ];
+    let raw_train = dir.path().join("tpl1_train_raw.jsonl");
+    let raw_test = dir.path().join("tpl1_test_raw.jsonl");
+    let train_jsonl = dir.path().join("tpl1_train.jsonl");
+    let test_jsonl = dir.path().join("tpl1_test.jsonl");
+    let mut tr_buf = String::new();
+    for (i, (c1, t1, c2, t2, d)) in train_programs.iter().enumerate() {
+        tr_buf.push_str(&format!(
+            r#"{{"id":"tr_{i}","prompt":"Write a TPL-1 policy: WHEN {c1} => TAG {t1}; WHEN {c2} => TAG {t2}; ELSE => TAG {d}.","reference_program":"WHEN {c1} => TAG {t1}; WHEN {c2} => TAG {t2}; ELSE => TAG {d}"}}"#
+        ));
+        tr_buf.push('\n');
+    }
+    let mut te_buf = String::new();
+    for (i, (c1, t1, c2, t2, d)) in test_programs.iter().enumerate() {
+        te_buf.push_str(&format!(
+            r#"{{"id":"te_{i}","prompt":"Write a TPL-1 policy: WHEN {c1} => TAG {t1}; WHEN {c2} => TAG {t2}; ELSE => TAG {d}.","reference_program":"WHEN {c1} => TAG {t1}; WHEN {c2} => TAG {t2}; ELSE => TAG {d}"}}"#
+        ));
+        te_buf.push('\n');
+    }
+    fs::write(&raw_train, &tr_buf).unwrap();
+    fs::write(&raw_test, &te_buf).unwrap();
+
+    for (raw_in, norm_out) in [(&raw_train, &train_jsonl), (&raw_test, &test_jsonl)] {
+        let out = Command::new(bin())
+            .args([
+                "import",
+                "--preset",
+                "tpl1",
+                "--in",
+                raw_in.to_str().unwrap(),
+                "--source-uri",
+                "tpl1://cli-bundle",
+                "--license",
+                "Apache-2.0",
+                "--human-verified",
+                "--out",
+                norm_out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let bundle_path = dir.path().join("tpl1_bundle.json");
+    let out = Command::new(bin())
+        .args([
+            "build",
+            "--train",
+            train_jsonl.to_str().unwrap(),
+            "--test",
+            test_jsonl.to_str().unwrap(),
+            "--bundle-id",
+            "tpl1-cli-v1",
+            "--task-suite",
+            "tpl1_suite",
+            "--dev-size",
+            "1",
+            "--anchor-size",
+            "1",
+            "--max-jaccard",
+            "1.0",
+            "--signing-key",
+            sk.to_str().unwrap(),
+            "--out",
+            bundle_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let out = Command::new(bin())
+        .args([
+            "verify",
+            "--bundle",
+            bundle_path.to_str().unwrap(),
+            "--public-key",
+            pk.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Exact duplicate question in test split must still be rejected with --max-jaccard 1.0.
+    let raw_test_dup = dir.path().join("tpl1_test_dup_raw.jsonl");
+    let test_dup_jsonl = dir.path().join("tpl1_test_dup.jsonl");
+    let mut te_dup_buf = te_buf;
+    te_dup_buf.push_str(
+        r#"{"id":"te_dup","prompt":"Write a TPL-1 policy: WHEN flagged == true AND score < 35 => TAG allow; WHEN tier == silver AND score >= 67 => TAG hold; ELSE => TAG std.","reference_program":"WHEN flagged == true AND score < 99 => TAG allow; ELSE => TAG std"}"#,
+    );
+    te_dup_buf.push('\n');
+    fs::write(&raw_test_dup, te_dup_buf).unwrap();
+    let out = Command::new(bin())
+        .args([
+            "import",
+            "--preset",
+            "tpl1",
+            "--in",
+            raw_test_dup.to_str().unwrap(),
+            "--source-uri",
+            "tpl1://cli-bundle",
+            "--license",
+            "Apache-2.0",
+            "--human-verified",
+            "--out",
+            test_dup_jsonl.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dup_bundle_path = dir.path().join("tpl1_bundle_dup.json");
+    let out = Command::new(bin())
+        .args([
+            "build",
+            "--train",
+            train_jsonl.to_str().unwrap(),
+            "--test",
+            test_dup_jsonl.to_str().unwrap(),
+            "--bundle-id",
+            "tpl1-cli-dup",
+            "--task-suite",
+            "tpl1_suite",
+            "--dev-size",
+            "1",
+            "--anchor-size",
+            "1",
+            "--max-jaccard",
+            "1.0",
+            "--out",
+            dup_bundle_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
 
     let report_path = dir.path().join("grader_fw.json");
     let out = Command::new(bin())

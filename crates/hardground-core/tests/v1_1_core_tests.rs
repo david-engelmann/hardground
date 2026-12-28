@@ -254,9 +254,9 @@ fn tpl1_preset_imports_jsonl_csv_parquet_and_builds_signed_dsse_bundle() {
     assert_eq!(ImportPreset::parse("tpl_1").unwrap(), ImportPreset::Tpl1);
     assert_eq!(ImportPreset::Tpl1.as_str(), "tpl1");
 
-    // 1. JSONL: reference_program + test_cases, question + answer (regex metacharacters), numeric answer.
+    // 1. JSONL: real TPL-1 reference_program + test_cases, question + answer (regex metacharacters), numeric answer.
     let raw_jsonl = concat!(
-        r#"{"id":"p0","prompt":"Return doubled integer input.","reference_program":"def solve(x):\n    return x * 2\n","test_cases":["assert solve(3) == 6"]}"#,
+        r#"{"id":"p0","prompt":"Write a TPL-1 rule policy: allow when flagged is true and score < 35; hold when tier is silver and score >= 67; else std.","reference_program":"WHEN flagged == true AND score < 35 => TAG allow; WHEN tier == silver AND score >= 67 => TAG hold; ELSE => TAG std","test_cases":[{"flagged":true,"score":20,"tier":"gold","expected":"allow"}]}"#,
         "\n",
         r#"{"task_id":"q1","question":"Compute 1.5 + 2.5.","answer":"4.0"}"#,
         "\n",
@@ -273,11 +273,11 @@ fn tpl1_preset_imports_jsonl_csv_parquet_and_builds_signed_dsse_bundle() {
     .unwrap();
     assert_eq!(jsonl_tasks.len(), 3);
     assert_eq!(jsonl_tasks[0].id.as_deref(), Some("tpl1:p0"));
-    assert_eq!(jsonl_tasks[0].domain, TaskDomain::Python);
-    assert_eq!(jsonl_tasks[0].grader.kind, "python_pytest");
+    assert_eq!(jsonl_tasks[0].domain, TaskDomain::General);
+    assert_eq!(jsonl_tasks[0].grader.kind, "tpl1");
     assert_eq!(
         jsonl_tasks[0].input_context.as_ref().unwrap()["test_cases"],
-        json!(["assert solve(3) == 6"])
+        json!([{"flagged": true, "score": 20, "tier": "gold", "expected": "allow"}])
     );
     assert_eq!(jsonl_tasks[1].id.as_deref(), Some("tpl1:q1"));
     assert_eq!(jsonl_tasks[1].domain, TaskDomain::General);
@@ -311,8 +311,8 @@ fn tpl1_preset_imports_jsonl_csv_parquet_and_builds_signed_dsse_bundle() {
     // 2. CSV: JSON-encoded test_cases and empty optional test_cases.
     let raw_csv = concat!(
         "id,prompt,reference_program,test_cases\n",
-        "c0,\"Square x\",\"def solve(x): return x * x\",\"[\"\"assert solve(4) == 16\"\"]\"\n",
-        "c1,\"Cube x\",\"def solve(x): return x ** 3\",\"\"\n",
+        "c0,\"Allow flagged low score else std\",\"WHEN flagged == true AND score < 35 => TAG allow; ELSE => TAG std\",\"[{\"\"flagged\"\":true,\"\"score\"\":10,\"\"expected\"\":\"\"allow\"\"}]\"\n",
+        "c1,\"Hold silver high score else std\",\"WHEN tier == silver AND score >= 67 => TAG hold; ELSE => TAG std\",\"\"\n",
     );
     let csv_tasks = import_preset_csv(
         ImportPreset::Tpl1,
@@ -324,10 +324,14 @@ fn tpl1_preset_imports_jsonl_csv_parquet_and_builds_signed_dsse_bundle() {
     .unwrap();
     assert_eq!(csv_tasks.len(), 2);
     assert_eq!(csv_tasks[0].id.as_deref(), Some("tpl1:c0"));
+    assert_eq!(csv_tasks[0].domain, TaskDomain::General);
+    assert_eq!(csv_tasks[0].grader.kind, "tpl1");
     assert_eq!(
         csv_tasks[0].input_context.as_ref().unwrap()["test_cases"],
-        json!(["assert solve(4) == 16"])
+        json!([{"flagged": true, "score": 10, "expected": "allow"}])
     );
+    assert_eq!(csv_tasks[1].domain, TaskDomain::General);
+    assert_eq!(csv_tasks[1].grader.kind, "tpl1");
     assert!(
         csv_tasks[1]
             .input_context
@@ -342,7 +346,9 @@ fn tpl1_preset_imports_jsonl_csv_parquet_and_builds_signed_dsse_bundle() {
     let dir = tempdir().unwrap();
     let pq_path = dir.path().join("tpl1.parquet");
     let mut tc_builder = ListBuilder::new(StringBuilder::new());
-    tc_builder.values().append_value("assert solve(5) == 25");
+    tc_builder
+        .values()
+        .append_value("tier=gold,score=90 => escalate");
     tc_builder.append(true);
     let tc_arr: ListArray = tc_builder.finish();
     let schema = Arc::new(Schema::new(vec![
@@ -359,8 +365,12 @@ fn tpl1_preset_imports_jsonl_csv_parquet_and_builds_signed_dsse_bundle() {
         schema.clone(),
         vec![
             Arc::new(Int64Array::from(vec![9i64])) as ArrayRef,
-            Arc::new(StringArray::from(vec!["Return square of n."])) as ArrayRef,
-            Arc::new(StringArray::from(vec!["def solve(n): return n * n"])) as ArrayRef,
+            Arc::new(StringArray::from(vec![
+                "Escalate gold tier with score >= 80; else std.",
+            ])) as ArrayRef,
+            Arc::new(StringArray::from(vec![
+                "WHEN tier == gold AND score >= 80 => TAG escalate; ELSE => TAG std",
+            ])) as ArrayRef,
             Arc::new(tc_arr) as ArrayRef,
         ],
     )
@@ -379,13 +389,76 @@ fn tpl1_preset_imports_jsonl_csv_parquet_and_builds_signed_dsse_bundle() {
     .unwrap();
     assert_eq!(pq_tasks.len(), 1);
     assert_eq!(pq_tasks[0].id.as_deref(), Some("tpl1:9"));
-    assert_eq!(pq_tasks[0].domain, TaskDomain::Python);
+    assert_eq!(pq_tasks[0].domain, TaskDomain::General);
+    assert_eq!(pq_tasks[0].grader.kind, "tpl1");
 
-    // 4. Signed VTB v1 bundle + DSSE attestation roundtrip.
-    let train_pool: Vec<TaskInput> = (0..6)
-        .map(|i| {
+    // 4. Signed VTB v1 bundle + DSSE attestation roundtrip with template-structured TPL-1 programs.
+    let train_programs = [
+        (
+            "flagged == true AND score < 35",
+            "allow",
+            "tier == silver AND score >= 67",
+            "hold",
+            "std",
+        ),
+        (
+            "flagged == false AND score < 25",
+            "allow",
+            "tier == bronze AND score >= 80",
+            "review",
+            "std",
+        ),
+        (
+            "flagged == true AND score < 40",
+            "allow",
+            "tier == gold AND score >= 75",
+            "hold",
+            "std",
+        ),
+        (
+            "flagged == false AND score < 30",
+            "pass",
+            "tier == silver AND score >= 70",
+            "deny",
+            "std",
+        ),
+        (
+            "flagged == true AND score < 20",
+            "pass",
+            "tier == bronze AND score >= 85",
+            "hold",
+            "std",
+        ),
+        (
+            "flagged == false AND score < 45",
+            "allow",
+            "tier == gold AND score >= 60",
+            "review",
+            "std",
+        ),
+    ];
+    let test_programs = [
+        (
+            "flagged == true AND score < 33",
+            "allow",
+            "tier == silver AND score >= 69",
+            "hold",
+            "std",
+        ),
+        (
+            "flagged == false AND score < 28",
+            "pass",
+            "tier == gold AND score >= 82",
+            "review",
+            "std",
+        ),
+    ];
+    let train_pool: Vec<TaskInput> = train_programs
+        .iter()
+        .enumerate()
+        .map(|(i, (c1, t1, c2, t2, d))| {
             let line = format!(
-                r#"{{"id":"tr_{i}","question":"Compute distinct tpl1 alpha_{i} metric plus {i}.","answer":"alpha_out_{i}"}}"#
+                r#"{{"id":"tr_{i}","prompt":"Write a TPL-1 policy: WHEN {c1} => TAG {t1}; WHEN {c2} => TAG {t2}; ELSE => TAG {d}.","reference_program":"WHEN {c1} => TAG {t1}; WHEN {c2} => TAG {t2}; ELSE => TAG {d}"}}"#
             );
             import_preset_jsonl(ImportPreset::Tpl1, &line, "tpl1://train", "Apache-2.0", true)
                 .unwrap()
@@ -393,10 +466,12 @@ fn tpl1_preset_imports_jsonl_csv_parquet_and_builds_signed_dsse_bundle() {
                 .unwrap()
         })
         .collect();
-    let test_pool: Vec<TaskInput> = (0..2)
-        .map(|i| {
+    let test_pool: Vec<TaskInput> = test_programs
+        .iter()
+        .enumerate()
+        .map(|(i, (c1, t1, c2, t2, d))| {
             let line = format!(
-                r#"{{"id":"te_{i}","question":"Holdout omega_{i} verification query over vault_{i}.","answer":"omega_out_{i}"}}"#
+                r#"{{"id":"te_{i}","prompt":"Write a TPL-1 policy: WHEN {c1} => TAG {t1}; WHEN {c2} => TAG {t2}; ELSE => TAG {d}.","reference_program":"WHEN {c1} => TAG {t1}; WHEN {c2} => TAG {t2}; ELSE => TAG {d}"}}"#
             );
             import_preset_jsonl(ImportPreset::Tpl1, &line, "tpl1://test", "Apache-2.0", true)
                 .unwrap()
@@ -408,7 +483,7 @@ fn tpl1_preset_imports_jsonl_csv_parquet_and_builds_signed_dsse_bundle() {
         seed: 3,
         dev_size: 1,
         anchor_size: 1,
-        max_cross_split_jaccard: 0.85,
+        max_cross_split_jaccard: 1.0,
         ..SplitConfig::default()
     };
     let sk = generate_signing_key().unwrap();
@@ -417,6 +492,24 @@ fn tpl1_preset_imports_jsonl_csv_parquet_and_builds_signed_dsse_bundle() {
         build_vtb_bundle("tpl1-v1", "tpl1_suite", &train_pool, &test_pool, &cfg, None).unwrap();
     sign_vtb_bundle(&mut bundle, &sk).unwrap();
     verify_vtb_bundle(&bundle, Some(&vk)).unwrap();
+
+    // Exact duplicate question in test split is still rejected even at max_cross_split_jaccard = 1.0.
+    let mut dup_test_pool = test_pool.clone();
+    let mut dup = train_pool[0].clone();
+    dup.id = Some("tpl1:te_dup".to_string());
+    dup.reference = "WHEN flagged == true AND score < 99 => TAG allow; ELSE => TAG std".to_string();
+    dup_test_pool.push(dup);
+    assert!(
+        build_vtb_bundle(
+            "tpl1-dup",
+            "tpl1_suite",
+            &train_pool,
+            &dup_test_pool,
+            &cfg,
+            None,
+        )
+        .is_err()
+    );
 
     let gate = evaluate_pre_loop_gate(
         &bundle,
