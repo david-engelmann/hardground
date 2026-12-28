@@ -78,7 +78,7 @@ Publishes a Markdown audit scorecard directly to `$GITHUB_STEP_SUMMARY` with SHA
    - Dual SHA-256 and BLAKE3 content digests plus a domain-separated BLAKE3 Merkle root, inline or streaming external `tasks.jsonl` sidecars (`--sidecar`), and Ed25519 bundle signing.
    - Provenance guardrail enforcing a `>= 25%` immutable human golden floor.
 2. **Adversarial Anti-Hack Grader Fuzzer (`hardground audit-grader`)**:
-   - Fuzzes `sql` (including constant vacuity probes and non-deterministic `random()` / time probes), `python-pytest` (including `__builtins__` tampering), `lean4` (including `@[implemented_by]`, `@[extern]`, and `partial` loop escapes), `json-regex`, and `shell` graders inside `RLIMIT`-bounded subprocesses (`RLIMIT_CPU`, `RLIMIT_FSIZE`, `RLIMIT_NOFILE`, `RLIMIT_AS`, optional `RLIMIT_NPROC`), plus `--benign` completeness probes.
+   - Fuzzes `sql` (including constant vacuity probes and non-deterministic `random()` / time probes), `python-pytest` (including `__builtins__` tampering), `lean4` (including `@[implemented_by]`, `@[extern]`, and `partial` loop escapes), `json-regex`, and `shell` graders inside `RLIMIT`-bounded subprocesses (`RLIMIT_CPU`, `RLIMIT_FSIZE`, `RLIMIT_NOFILE`, `RLIMIT_AS`, optional `RLIMIT_NPROC`), plus `--benign` completeness probes and opt-in Harmony / `<think>` format-wrapper probes (`--check-format-wrappers`).
    - Bundled in-process `rusqlite` SQL vacuity filtering (`--drop-vacuous`, `check-vacuity`) and multi-world SQLite equivalence grading (`--worlds K`, default `8`, `check-worlds`) reporting `besides_columns_passed` for column-subset/reordering near misses.
    - Multi-domain `probe_grader_vacuity` checking structural empties, constant guesses, prompt echoes, and swapped references.
 3. **Reference Quarantine, Decontamination, Pre-Loop Gate & DSSE Attestations**:
@@ -153,6 +153,16 @@ envelope = hardground.create_dsse_attestation(
 )
 hardground.verify_dsse_attestation(envelope, keys["public_key_hex"])
 ```
+
+## Open-Weight RSI Ecosystem
+
+| Repository | Version | Role | Live Site |
+| :--- | :--- | :--- | :--- |
+| **`hardground`** | `v1.1.0` | Verifiable task bundles, 8-world SQL vacuity filtering, grader fuzzing, DSSE attestations | - |
+| [`durer`](https://github.com/david-engelmann/durer) | `v1.0.0` | Four-ring gated compounding RL &amp; Ring-0 Merkle commit daemon | [GitHub Pages](https://david-engelmann.github.io/durer/) |
+| [`schlieren`](https://github.com/david-engelmann/schlieren) | `v0.5.1` | Zero-copy weight diffs, factorized LoRA interference, TV vs. Pinsker cards | [GitHub Pages](https://david-engelmann.github.io/schlieren/) |
+| [`drypoint`](https://github.com/david-engelmann/drypoint) | `v0.3.1` | Standalone Lean `4.36.0` theorem library &amp; 5-kernel paranoid verifier | [Drypoint Studio](https://david-engelmann.github.io/drypoint/) |
+| [`trialproof`](https://github.com/david-engelmann/trialproof) | `v0.1.0` (`suite-v1`) | Open-weight malleability benchmark &amp; CN/US/EU 23-model leaderboard | [Leaderboard](https://david-engelmann.github.io/trialproof/) |
 
 ## Development
 
