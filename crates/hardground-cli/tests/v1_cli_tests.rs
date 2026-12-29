@@ -896,3 +896,503 @@ fn cli_tpl1_import_and_audit_grader_format_wrappers() {
     let report_raw = fs::read_to_string(&report_path).unwrap();
     hardground_core::verify_grader_report_json(&report_raw, None, false).unwrap();
 }
+
+fn general_task(id: &str, prompt: &str, reference: &str, human: bool) -> TaskInput {
+    TaskInput {
+        id: Some(id.to_string()),
+        domain: TaskDomain::General,
+        prompt: prompt.to_string(),
+        input_context: None,
+        reference: reference.to_string(),
+        grader: GraderSpec::new("regex", "^ok$", 1000),
+        provenance: TaskProvenance {
+            origin: if human {
+                TaskOrigin::HumanGolden
+            } else {
+                TaskOrigin::SyntheticAzr
+            },
+            human_verified: human,
+            source_uri: "hardground://cli_regression".to_string(),
+            license: "Apache-2.0".to_string(),
+            regime: None,
+            solve_rate_estimate: None,
+        },
+    }
+}
+
+fn next_rand(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn random_words(state: &mut u64, count: usize, word_len: usize) -> String {
+    let mut words = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut w = String::with_capacity(word_len);
+        for _ in 0..word_len {
+            let ch = b'a' + (next_rand(state) % 26) as u8;
+            w.push(ch as char);
+        }
+        words.push(w);
+    }
+    words.join(" ")
+}
+
+#[test]
+fn cli_attest_rejects_tampered_gate_wrong_bundle_and_modified_task_and_verify_exits_2_on_failed_gate()
+ {
+    let dir = tempdir().unwrap();
+    let sk = dir.path().join("sk.hex");
+    let pk = dir.path().join("pk.hex");
+    let other_sk = dir.path().join("other_sk.hex");
+    let other_pk = dir.path().join("other_pk.hex");
+    assert!(
+        Command::new(bin())
+            .args([
+                "keygen",
+                "--out-secret",
+                sk.to_str().unwrap(),
+                "--out-public",
+                pk.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new(bin())
+            .args([
+                "keygen",
+                "--out-secret",
+                other_sk.to_str().unwrap(),
+                "--out-public",
+                other_pk.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let mut rng = 0x1234_5678_9abc_def0u64;
+    let mut make_bundle = |name: &str, bundle_id: &str| {
+        let train_rows: Vec<TaskInput> = (0..4)
+            .map(|i| {
+                general_task(
+                    &format!("{bundle_id}_tr_{i}"),
+                    &random_words(&mut rng, 12, 8),
+                    &random_words(&mut rng, 12, 8),
+                    true,
+                )
+            })
+            .collect();
+        let test_rows: Vec<TaskInput> = (0..2)
+            .map(|i| {
+                general_task(
+                    &format!("{bundle_id}_te_{i}"),
+                    &random_words(&mut rng, 12, 8),
+                    &random_words(&mut rng, 12, 8),
+                    true,
+                )
+            })
+            .collect();
+        let tr_path = dir.path().join(format!("{name}_tr.jsonl"));
+        let te_path = dir.path().join(format!("{name}_te.jsonl"));
+        let out_path = dir.path().join(format!("{name}.vtb.json"));
+        write_jsonl(&tr_path, &train_rows);
+        write_jsonl(&te_path, &test_rows);
+        let out = Command::new(bin())
+            .args([
+                "build",
+                "--train",
+                tr_path.to_str().unwrap(),
+                "--test",
+                te_path.to_str().unwrap(),
+                "--bundle-id",
+                bundle_id,
+                "--task-suite",
+                "attest_suite",
+                "--dev-size",
+                "1",
+                "--anchor-size",
+                "1",
+                "--max-jaccard",
+                "0.70",
+                "--signing-key",
+                sk.to_str().unwrap(),
+                "--out",
+                out_path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out_path
+    };
+
+    let bundle_a = make_bundle("a", "bundle-a");
+    let bundle_b = make_bundle("b", "bundle-b");
+
+    // Legitimately failed gate on bundle A (missing required grader soundness report).
+    let gate_fail = dir.path().join("gate_fail.json");
+    let out = Command::new(bin())
+        .args([
+            "gate",
+            "--bundle",
+            bundle_a.to_str().unwrap(),
+            "--public-key",
+            pk.to_str().unwrap(),
+            "--signing-key",
+            sk.to_str().unwrap(),
+            "--out",
+            gate_fail.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+
+    // (a) Edited gate.json must be rejected by attest.
+    let edited_gate = dir.path().join("gate_edited.json");
+    let mut gate_val: Value = serde_json::from_str(&fs::read_to_string(&gate_fail).unwrap()).unwrap();
+    gate_val["passed"] = Value::Bool(true);
+    gate_val["blocking_reasons"] = serde_json::json!([]);
+    fs::write(&edited_gate, serde_json::to_string_pretty(&gate_val).unwrap()).unwrap();
+
+    let att_edited = dir.path().join("att_edited.json");
+    let out = Command::new(bin())
+        .args([
+            "attest",
+            "--bundle",
+            bundle_a.to_str().unwrap(),
+            "--gate-report",
+            edited_gate.to_str().unwrap(),
+            "--signing-key",
+            sk.to_str().unwrap(),
+            "--out",
+            att_edited.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "attest accepted edited gate.json");
+    assert!(!att_edited.exists());
+
+    // (b) Report from bundle A must be rejected when attesting bundle B.
+    let att_wrong_bundle = dir.path().join("att_wrong.json");
+    let out = Command::new(bin())
+        .args([
+            "attest",
+            "--bundle",
+            bundle_b.to_str().unwrap(),
+            "--gate-report",
+            gate_fail.to_str().unwrap(),
+            "--signing-key",
+            sk.to_str().unwrap(),
+            "--out",
+            att_wrong_bundle.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "attest accepted gate report from another bundle"
+    );
+    assert!(!att_wrong_bundle.exists());
+
+    // (c) Bundle A with a modified task after signing must be rejected by attest.
+    let tampered_bundle = dir.path().join("a_tampered.vtb.json");
+    let mut bundle_val: Value =
+        serde_json::from_str(&fs::read_to_string(&bundle_a).unwrap()).unwrap();
+    bundle_val["tasks"][0]["prompt"] = Value::String("tampered task prompt text".to_string());
+    fs::write(
+        &tampered_bundle,
+        serde_json::to_string_pretty(&bundle_val).unwrap(),
+    )
+    .unwrap();
+
+    let att_tampered = dir.path().join("att_tampered.json");
+    let out = Command::new(bin())
+        .args([
+            "attest",
+            "--bundle",
+            tampered_bundle.to_str().unwrap(),
+            "--gate-report",
+            gate_fail.to_str().unwrap(),
+            "--signing-key",
+            sk.to_str().unwrap(),
+            "--out",
+            att_tampered.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "attest accepted bundle with modified task"
+    );
+    assert!(!att_tampered.exists());
+
+    // (d) Legitimately failed gate attests cleanly, and verify-attestation prints gate_passed=false and exits 2.
+    let att_fail = dir.path().join("att_fail.json");
+    let out = Command::new(bin())
+        .args([
+            "attest",
+            "--bundle",
+            bundle_a.to_str().unwrap(),
+            "--gate-report",
+            gate_fail.to_str().unwrap(),
+            "--signing-key",
+            sk.to_str().unwrap(),
+            "--out",
+            att_fail.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let out = Command::new(bin())
+        .args([
+            "verify-attestation",
+            "--envelope",
+            att_fail.to_str().unwrap(),
+            "--public-key",
+            pk.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let verify_json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(verify_json["status"], "verified");
+    assert_eq!(verify_json["gate_passed"], false);
+
+    // Invalid signature / wrong public key exits 1.
+    let out = Command::new(bin())
+        .args([
+            "verify-attestation",
+            "--envelope",
+            att_fail.to_str().unwrap(),
+            "--public-key",
+            other_pk.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+
+    // Passing gate verifies with gate_passed=true and exit 0.
+    let gate_pass = dir.path().join("gate_pass.json");
+    let out = Command::new(bin())
+        .args([
+            "gate",
+            "--bundle",
+            bundle_a.to_str().unwrap(),
+            "--public-key",
+            pk.to_str().unwrap(),
+            "--allow-missing-grader",
+            "--signing-key",
+            sk.to_str().unwrap(),
+            "--out",
+            gate_pass.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+
+    let att_pass = dir.path().join("att_pass.json");
+    assert!(
+        Command::new(bin())
+            .args([
+                "attest",
+                "--bundle",
+                bundle_a.to_str().unwrap(),
+                "--gate-report",
+                gate_pass.to_str().unwrap(),
+                "--signing-key",
+                sk.to_str().unwrap(),
+                "--out",
+                att_pass.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = Command::new(bin())
+        .args([
+            "verify-attestation",
+            "--envelope",
+            att_pass.to_str().unwrap(),
+            "--public-key",
+            pk.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let verify_ok: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(verify_ok["status"], "verified");
+    assert_eq!(verify_ok["gate_passed"], true);
+}
+
+#[test]
+fn cli_large_bundle_catches_prompt_only_near_duplicate_above_1500_tasks() {
+    let dir = tempdir().unwrap();
+    let mut rng = 0xfeed_face_cafe_babeu64;
+
+    // Issue #5 scenario: 1,700 tasks total with one 14-word near-identical prompt pair
+    // (differing only in the last word) and two completely different 160-word answers.
+    let shared_prefix =
+        "calculate the quarterly adjusted operating margin across regional warehouse hubs using audited ledger";
+    let train_dup_prompt = format!("{shared_prefix} alpha");
+    let test_dup_prompt = format!("{shared_prefix} omega");
+    let dup_prompt_sim = hardground_core::ngram_jaccard(&train_dup_prompt, &test_dup_prompt, 5);
+    assert!(
+        dup_prompt_sim >= 0.85,
+        "expected high prompt-only Jaccard, got {dup_prompt_sim}"
+    );
+
+    let train_dup_ans = random_words(&mut rng, 160, 7);
+    let test_dup_ans = random_words(&mut rng, 160, 7);
+    let combined_sim = hardground_core::ngram_jaccard(
+        &format!("{train_dup_prompt}\n{train_dup_ans}"),
+        &format!("{test_dup_prompt}\n{test_dup_ans}"),
+        5,
+    );
+    assert!(
+        combined_sim < 0.15,
+        "expected low combined Jaccard, got {combined_sim}"
+    );
+
+    let n_train = 1690usize;
+    let n_test = 10usize;
+    let mut train_rows: Vec<TaskInput> = (0..n_train)
+        .map(|i| {
+            general_task(
+                &format!("tr_{i}"),
+                &random_words(&mut rng, 14, 7),
+                &random_words(&mut rng, 160, 7),
+                true,
+            )
+        })
+        .collect();
+    let clean_test_rows: Vec<TaskInput> = (0..n_test)
+        .map(|i| {
+            general_task(
+                &format!("te_{i}"),
+                &random_words(&mut rng, 14, 7),
+                &random_words(&mut rng, 160, 7),
+                true,
+            )
+        })
+        .collect();
+
+    train_rows[0] = general_task("tr_0", &train_dup_prompt, &train_dup_ans, true);
+    let mut leaked_test_rows = clean_test_rows.clone();
+    leaked_test_rows[0] = general_task("te_0", &test_dup_prompt, &test_dup_ans, true);
+
+    let train_path = dir.path().join("train_1700.jsonl");
+    let leaked_test_path = dir.path().join("test_leaked.jsonl");
+    let clean_test_path = dir.path().join("test_clean.jsonl");
+    write_jsonl(&train_path, &train_rows);
+    write_jsonl(&leaked_test_path, &leaked_test_rows);
+    write_jsonl(&clean_test_path, &clean_test_rows);
+
+    // 1. hardground build must refuse the 1,700-task bundle containing the prompt-only near-duplicate.
+    let bad_bundle = dir.path().join("bad_1700.vtb.json");
+    let out = Command::new(bin())
+        .args([
+            "build",
+            "--train",
+            train_path.to_str().unwrap(),
+            "--test",
+            leaked_test_path.to_str().unwrap(),
+            "--bundle-id",
+            "large-leak",
+            "--task-suite",
+            "leak_suite",
+            "--dev-size",
+            "1",
+            "--anchor-size",
+            "1",
+            "--max-jaccard",
+            "0.70",
+            "--out",
+            bad_bundle.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "expected build to reject 1,700-task bundle with prompt-only near-duplicate"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("minhash=1"),
+        "expected minhash=1 in build error, got: {stderr}"
+    );
+
+    // 2. hardground leak-check on an already-built 1,700-task bundle must also catch it.
+    let clean_bundle = dir.path().join("clean_1700.vtb.json");
+    let out = Command::new(bin())
+        .args([
+            "build",
+            "--train",
+            train_path.to_str().unwrap(),
+            "--test",
+            clean_test_path.to_str().unwrap(),
+            "--bundle-id",
+            "large-clean",
+            "--task-suite",
+            "leak_suite",
+            "--dev-size",
+            "1",
+            "--anchor-size",
+            "1",
+            "--max-jaccard",
+            "0.70",
+            "--out",
+            clean_bundle.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "clean 1,700-task bundle should build: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let mut bundle_val: Value =
+        serde_json::from_str(&fs::read_to_string(&clean_bundle).unwrap()).unwrap();
+    let tasks = bundle_val["tasks"].as_array_mut().unwrap();
+    let te_task = tasks
+        .iter_mut()
+        .find(|t| t["id"].as_str() == Some("te_0"))
+        .expect("te_0 task present");
+    te_task["prompt"] = Value::String(test_dup_prompt);
+    let mutated_bundle = dir.path().join("mutated_1700.vtb.json");
+    fs::write(
+        &mutated_bundle,
+        serde_json::to_string(&bundle_val).unwrap(),
+    )
+    .unwrap();
+
+    let out = Command::new(bin())
+        .args([
+            "leak-check",
+            "--bundle",
+            mutated_bundle.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["passed"], false);
+    assert!(
+        report["minhash_near_duplicates"].as_u64().unwrap_or(0) >= 1,
+        "expected minhash_near_duplicates >= 1, got {report}"
+    );
+}

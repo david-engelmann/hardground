@@ -54,10 +54,7 @@ fn hash_bytes_u64(bytes: &[u8]) -> u64 {
     u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
 }
 
-/// Compute a deterministic MinHash signature of length `num_perm` over character k-shingles.
-pub fn compute_minhash(text: &str, ngram_size: usize, num_perm: usize) -> Vec<u64> {
-    let norm = normalize_text(text);
-    let shingles = shingle_hashes(&norm, ngram_size);
+fn minhash_from_shingles(shingles: &HashSet<u64>, num_perm: usize) -> Vec<u64> {
     let perms = num_perm.max(1);
     if shingles.is_empty() {
         return vec![u64::MAX; perms];
@@ -66,7 +63,7 @@ pub fn compute_minhash(text: &str, ngram_size: usize, num_perm: usize) -> Vec<u6
     for p in 0..perms {
         let seed = splitmix64_mix((p as u64).wrapping_add(0x517c_c1b7_2722_0a95));
         let mut min_val = u64::MAX;
-        for &h in &shingles {
+        for &h in shingles {
             let mixed = splitmix64_mix(h ^ seed);
             if mixed < min_val {
                 min_val = mixed;
@@ -75,6 +72,13 @@ pub fn compute_minhash(text: &str, ngram_size: usize, num_perm: usize) -> Vec<u6
         sig.push(min_val);
     }
     sig
+}
+
+/// Compute a deterministic MinHash signature of length `num_perm` over character k-shingles.
+pub fn compute_minhash(text: &str, ngram_size: usize, num_perm: usize) -> Vec<u64> {
+    let norm = normalize_text(text);
+    let shingles = shingle_hashes(&norm, ngram_size);
+    minhash_from_shingles(&shingles, num_perm)
 }
 
 /// Estimate Jaccard similarity from two equal-length MinHash signatures.
@@ -716,6 +720,16 @@ pub fn check_bundle_leakage(tasks: &[VtbTask], config: &SplitConfig) -> LeakageR
         let _ = idx;
     }
 
+    // Precompute normalized prompts and shingle hash sets once per task for LSH and scoring.
+    let prompt_norms: Vec<String> = tasks
+        .par_iter()
+        .map(|t| normalize_text(&t.prompt))
+        .collect();
+    let prompt_shingles: Vec<HashSet<u64>> = prompt_norms
+        .par_iter()
+        .map(|s| shingle_hashes(s, config.ngram_size))
+        .collect();
+
     // Candidate near-duplicate evaluation via LSH bands for large bundles, or exhaustive for <= 1500.
     let candidate_pairs: Vec<(usize, usize)> = if tasks.len() <= 1500 {
         let mut pairs = Vec::new();
@@ -728,7 +742,11 @@ pub fn check_bundle_leakage(tasks: &[VtbTask], config: &SplitConfig) -> LeakageR
         }
         pairs
     } else {
-        let mut bands: HashMap<(usize, [u64; 4]), Vec<usize>> = HashMap::new();
+        let prompt_sigs: Vec<Vec<u64>> = prompt_shingles
+            .par_iter()
+            .map(|shingles| minhash_from_shingles(shingles, config.minhash_permutations))
+            .collect();
+        let mut bands: HashMap<(u8, usize, [u64; 4]), Vec<usize>> = HashMap::new();
         for (idx, task) in tasks.iter().enumerate() {
             for (b_idx, &band_key) in task
                 .digests
@@ -738,7 +756,10 @@ pub fn check_bundle_leakage(tasks: &[VtbTask], config: &SplitConfig) -> LeakageR
                 .iter()
                 .enumerate()
             {
-                bands.entry((b_idx, band_key)).or_default().push(idx);
+                bands.entry((0u8, b_idx, band_key)).or_default().push(idx);
+            }
+            for (b_idx, &band_key) in prompt_sigs[idx].as_chunks::<4>().0.iter().enumerate() {
+                bands.entry((1u8, b_idx, band_key)).or_default().push(idx);
             }
         }
         let mut pair_set = BTreeSet::new();
@@ -767,15 +788,6 @@ pub fn check_bundle_leakage(tasks: &[VtbTask], config: &SplitConfig) -> LeakageR
         .filter(|&pair| flagged_pairs.insert(pair))
         .collect();
 
-    // Precompute normalized prompts and shingle hash sets once per task for fast scoring.
-    let prompt_norms: Vec<String> = tasks
-        .par_iter()
-        .map(|t| normalize_text(&t.prompt))
-        .collect();
-    let prompt_shingles: Vec<HashSet<u64>> = prompt_norms
-        .par_iter()
-        .map(|s| shingle_hashes(s, config.ngram_size))
-        .collect();
     let combined_norms: Vec<String> = combined_texts
         .par_iter()
         .map(|s| normalize_text(s))

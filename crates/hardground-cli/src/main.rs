@@ -23,7 +23,7 @@ use hardground_core::{
     import_preset_jsonl, import_preset_parquet, load_reference_quarantine,
     load_vtb_bundle_resolved, parse_benchmark_jsonl, read_public_key_file, read_secret_key_file,
     read_tasks_parquet, read_test_slice_ledger, render_audit_report, sign_vtb_bundle,
-    synthesize_azr_triplets, verify_dsse_attestation, verify_eval_cone,
+    synthesize_azr_triplets, verify_dsse_attestation, verify_eval_cone, verify_gate_report,
     verify_reference_quarantine, verify_vtb_bundle_path, write_public_key_file,
     write_secret_key_file, write_vtb_bundle, write_vtb_bundle_sidecar,
 };
@@ -1443,7 +1443,9 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             signing_key,
             out,
         } => {
-            let loaded = load_vtb_bundle_resolved(&bundle)?;
+            let sk = read_secret_key_file(&signing_key)?;
+            let vk = sk.verifying_key();
+            let loaded = verify_vtb_bundle_path(&bundle, Some(&vk))?;
             if !gate_report.is_file() {
                 return Err(HardgroundError::NotFound(format!(
                     "gate report not found: {}",
@@ -1451,7 +1453,20 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                 )));
             }
             let gate_raw = fs::read_to_string(&gate_report)?;
-            let gate_parsed = serde_json::from_str(&gate_raw)?;
+            let gate_parsed: PreLoopGateReport = serde_json::from_str(&gate_raw)?;
+            verify_gate_report(&gate_parsed, None)?;
+            if gate_parsed.bundle_id != loaded.bundle_id {
+                return Err(HardgroundError::IntegrityMismatch(format!(
+                    "gate report bundle_id '{}' does not match bundle '{}'",
+                    gate_parsed.bundle_id, loaded.bundle_id
+                )));
+            }
+            if gate_parsed.bundle_sha256 != loaded.integrity.manifest_sha256 {
+                return Err(HardgroundError::IntegrityMismatch(format!(
+                    "gate report bundle_sha256 '{}' does not match bundle '{}'",
+                    gate_parsed.bundle_sha256, loaded.integrity.manifest_sha256
+                )));
+            }
             let cone_parsed: Option<EvalCone> = match eval_cone {
                 Some(p) => {
                     let txt = fs::read_to_string(&p)?;
@@ -1470,7 +1485,6 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
                 }
                 None => None,
             };
-            let sk = read_secret_key_file(&signing_key)?;
             let env = create_dsse_attestation(
                 &loaded,
                 &gate_parsed,
@@ -1504,15 +1518,25 @@ fn run(cli: Cli) -> Result<ExitCode, HardgroundError> {
             let env: DsseEnvelope = serde_json::from_str(&raw)?;
             let vk = read_public_key_file(&public_key)?;
             let stmt = verify_dsse_attestation(&env, &vk)?;
+            let gate_passed = stmt
+                .predicate
+                .get("gate_passed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             println!(
                 "{}",
                 serde_json::to_string(&serde_json::json!({
                     "status": "verified",
                     "predicateType": stmt.predicate_type,
                     "subjects": stmt.subject.len(),
+                    "gate_passed": gate_passed,
                 }))?
             );
-            Ok(ExitCode::SUCCESS)
+            if gate_passed {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
         }
         Commands::Import {
             preset,

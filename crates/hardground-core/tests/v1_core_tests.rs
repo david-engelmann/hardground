@@ -248,6 +248,14 @@ fn dsse_in_toto_attestation_roundtrip_and_tamper_rejection() {
 
     env.payload = base64_encode(b"{\"tampered\":true}");
     assert!(verify_dsse_attestation(&env, &vk).is_err());
+
+    let mut edited_gate = gate.clone();
+    edited_gate.passed = false;
+    assert!(create_dsse_attestation(&bundle, &edited_gate, None, None, &sk).is_err());
+
+    let mut wrong_bundle = bundle.clone();
+    wrong_bundle.bundle_id = "different-bundle".to_string();
+    assert!(create_dsse_attestation(&wrong_bundle, &gate, None, None, &sk).is_err());
 }
 
 #[test]

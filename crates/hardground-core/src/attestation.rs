@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::crypto::key_id_from_verifying_key;
 use crate::error::HardgroundError;
 use crate::eval_cone::EvalCone;
-use crate::gate::PreLoopGateReport;
+use crate::gate::{PreLoopGateReport, verify_gate_report};
 use crate::quarantine::ReferenceQuarantine;
 use crate::schema::VtbBundle;
 
@@ -171,6 +171,20 @@ pub fn create_dsse_attestation(
     quarantine: Option<&ReferenceQuarantine>,
     signing_key: &SigningKey,
 ) -> Result<DsseEnvelope, HardgroundError> {
+    verify_gate_report(gate_report, None)?;
+    if gate_report.bundle_id != bundle.bundle_id {
+        return Err(HardgroundError::IntegrityMismatch(format!(
+            "gate report bundle_id '{}' does not match bundle '{}'",
+            gate_report.bundle_id, bundle.bundle_id
+        )));
+    }
+    if gate_report.bundle_sha256 != bundle.integrity.manifest_sha256 {
+        return Err(HardgroundError::IntegrityMismatch(format!(
+            "gate report bundle_sha256 '{}' does not match bundle '{}'",
+            gate_report.bundle_sha256, bundle.integrity.manifest_sha256
+        )));
+    }
+
     let mut bundle_digest = BTreeMap::new();
     bundle_digest.insert(
         "sha256".to_string(),
