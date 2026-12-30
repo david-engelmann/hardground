@@ -1058,10 +1058,15 @@ fn cli_attest_rejects_tampered_gate_wrong_bundle_and_modified_task_and_verify_ex
 
     // (a) Edited gate.json must be rejected by attest.
     let edited_gate = dir.path().join("gate_edited.json");
-    let mut gate_val: Value = serde_json::from_str(&fs::read_to_string(&gate_fail).unwrap()).unwrap();
+    let mut gate_val: Value =
+        serde_json::from_str(&fs::read_to_string(&gate_fail).unwrap()).unwrap();
     gate_val["passed"] = Value::Bool(true);
     gate_val["blocking_reasons"] = serde_json::json!([]);
-    fs::write(&edited_gate, serde_json::to_string_pretty(&gate_val).unwrap()).unwrap();
+    fs::write(
+        &edited_gate,
+        serde_json::to_string_pretty(&gate_val).unwrap(),
+    )
+    .unwrap();
 
     let att_edited = dir.path().join("att_edited.json");
     let out = Command::new(bin())
@@ -1245,8 +1250,7 @@ fn cli_large_bundle_catches_prompt_only_near_duplicate_above_1500_tasks() {
 
     // Issue #5 scenario: 1,700 tasks total with one 14-word near-identical prompt pair
     // (differing only in the last word) and two completely different 160-word answers.
-    let shared_prefix =
-        "calculate the quarterly adjusted operating margin across regional warehouse hubs using audited ledger";
+    let shared_prefix = "calculate the quarterly adjusted operating margin across regional warehouse hubs using audited ledger";
     let train_dup_prompt = format!("{shared_prefix} alpha");
     let test_dup_prompt = format!("{shared_prefix} omega");
     let dup_prompt_sim = hardground_core::ngram_jaccard(&train_dup_prompt, &test_dup_prompt, 5);
@@ -1374,18 +1378,10 @@ fn cli_large_bundle_catches_prompt_only_near_duplicate_above_1500_tasks() {
         .expect("te_0 task present");
     te_task["prompt"] = Value::String(test_dup_prompt);
     let mutated_bundle = dir.path().join("mutated_1700.vtb.json");
-    fs::write(
-        &mutated_bundle,
-        serde_json::to_string(&bundle_val).unwrap(),
-    )
-    .unwrap();
+    fs::write(&mutated_bundle, serde_json::to_string(&bundle_val).unwrap()).unwrap();
 
     let out = Command::new(bin())
-        .args([
-            "leak-check",
-            "--bundle",
-            mutated_bundle.to_str().unwrap(),
-        ])
+        .args(["leak-check", "--bundle", mutated_bundle.to_str().unwrap()])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
