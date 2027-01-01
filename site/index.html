@@ -1,0 +1,2114 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>hardground - Pre-Loop Verifiable Task Bundles &amp; Anti-Hack Grader Studio</title>
+<meta name="description" content="Deterministic, zero-LLM pre-loop verification for RLVR and agentic evals: 8-world SQL vacuity filtering, adversarial grader fuzzing, exact binomial sign tests, anytime-valid e-values, and offline Ed25519 DSSE attestations." />
+<link rel="canonical" href="https://hardground.durer.online/" />
+<meta property="og:type" content="website" />
+<meta property="og:url" content="https://hardground.durer.online/" />
+<meta property="og:title" content="hardground - Pre-Loop Verifiable Task Bundles &amp; Anti-Hack Grader Studio" />
+<meta property="og:description" content="Catch 27% vacuous SQL rows, 15% bad references, single-DB overfitting, and statistical false vetoes before a single GPU hour is spent." />
+<style>
+  :root {
+    --bg: #070b14;
+    --bg-elev: #0a101d;
+    --surface: #0d1322;
+    --panel: #111a2e;
+    --panel-alt: #16223b;
+    --panel-hover: #1b2a47;
+    --border: #1f2c42;
+    --border-strong: #2d4060;
+    --ink: #f1f5f9;
+    --ink-2: #cbd5e1;
+    --muted: #8294ad;
+    --emerald: #10b981;
+    --emerald-bright: #34d399;
+    --emerald-dim: rgba(16, 185, 129, 0.12);
+    --emerald-border: rgba(16, 185, 129, 0.36);
+    --amber: #f59e0b;
+    --amber-bright: #fbbf24;
+    --amber-dim: rgba(245, 158, 11, 0.12);
+    --amber-border: rgba(245, 158, 11, 0.38);
+    --cyan: #22d3ee;
+    --cyan-dim: rgba(34, 211, 238, 0.11);
+    --cyan-border: rgba(34, 211, 238, 0.34);
+    --rose: #f43f5e;
+    --rose-bright: #fb7185;
+    --rose-dim: rgba(244, 63, 94, 0.12);
+    --rose-border: rgba(244, 63, 94, 0.38);
+    --topbar-bg: rgba(7, 11, 20, 0.84);
+    --code-bg: #080d18;
+    --shadow: 0 20px 50px -22px rgba(0, 0, 0, 0.72);
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --radius-sm: 8px;
+    --radius-md: 12px;
+    --radius-lg: 16px;
+  }
+
+  html[data-theme="light"] {
+    --bg: #f7f9fc;
+    --bg-elev: #eef2f7;
+    --surface: #ffffff;
+    --panel: #ffffff;
+    --panel-alt: #f1f5f9;
+    --panel-hover: #e6ecf4;
+    --border: #d5dfec;
+    --border-strong: #b6c6dc;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --muted: #5b6d85;
+    --emerald: #059669;
+    --emerald-bright: #047857;
+    --emerald-dim: rgba(5, 150, 105, 0.10);
+    --emerald-border: rgba(5, 150, 105, 0.34);
+    --amber: #d97706;
+    --amber-bright: #b45309;
+    --amber-dim: rgba(217, 119, 6, 0.10);
+    --amber-border: rgba(217, 119, 6, 0.35);
+    --cyan: #0891b2;
+    --cyan-bright: #0e7490;
+    --cyan-dim: rgba(8, 145, 178, 0.10);
+    --cyan-border: rgba(8, 145, 178, 0.32);
+    --rose: #e11d48;
+    --rose-bright: #be123c;
+    --rose-dim: rgba(225, 29, 72, 0.10);
+    --rose-border: rgba(225, 29, 72, 0.34);
+    --topbar-bg: rgba(247, 249, 252, 0.88);
+    --code-bg: #f1f5f9;
+    --shadow: 0 18px 40px -24px rgba(15, 23, 42, 0.18);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  html { scroll-behavior: smooth; background: var(--bg); overflow-x: clip; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
+    transition: background 0.2s ease, color 0.2s ease;
+  }
+  a { color: inherit; }
+  button, input, select { font-family: inherit; }
+  .mono { font-family: var(--mono); }
+  .tabular { font-variant-numeric: tabular-nums; }
+  :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+
+  .container {
+    width: 100%;
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 0 24px;
+    position: relative;
+    z-index: 1;
+  }
+
+  /* Topbar */
+  header.topbar {
+    position: sticky;
+    top: 0;
+    z-index: 60;
+    height: 60px;
+    background: var(--topbar-bg);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    height: 100%;
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 0 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    text-decoration: none;
+    font-weight: 700;
+    font-size: 15px;
+    letter-spacing: -0.02em;
+    flex-shrink: 0;
+  }
+  .brand-mark {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    background: linear-gradient(135deg, var(--emerald-dim), var(--cyan-dim));
+    border: 1px solid var(--emerald-border);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .brand-ver {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--emerald-bright);
+    background: var(--emerald-dim);
+    border: 1px solid var(--emerald-border);
+    padding: 1px 7px;
+    border-radius: 999px;
+  }
+  .topnav {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .topnav a {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--muted);
+    text-decoration: none;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    transition: color 0.15s ease, background 0.15s ease;
+    white-space: nowrap;
+  }
+  .topnav a:hover { color: var(--ink); background: var(--panel-alt); }
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .icon-btn {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink-2);
+    border-radius: var(--radius-sm);
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: border-color 0.15s ease, background 0.15s ease;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .icon-btn:hover { border-color: var(--border-strong); background: var(--panel-alt); color: var(--ink); }
+
+  /* Hero */
+  .hero-wrap {
+    position: relative;
+    overflow: hidden;
+    border-bottom: 1px solid var(--border);
+  }
+  .hero-backdrop {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    opacity: 0.9;
+  }
+  .hero {
+    padding: 64px 0 56px;
+    position: relative;
+    z-index: 2;
+  }
+  .hero-grid {
+    display: grid;
+    grid-template-columns: 1.08fr 0.92fr;
+    gap: 32px;
+    align-items: center;
+  }
+  .hero-grid > *, .worlds-layout > *, .stats-layout > *, .two-col > *, .card, .card-body {
+    min-width: 0;
+  }
+  pre.terminal {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--cyan);
+    background: var(--cyan-dim);
+    border: 1px solid var(--cyan-border);
+    padding: 4px 10px;
+    border-radius: 999px;
+    margin-bottom: 18px;
+  }
+  .pulse-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--emerald);
+    box-shadow: 0 0 0 4px var(--emerald-dim);
+  }
+  h1 {
+    margin: 0 0 16px;
+    font-size: clamp(2.15rem, 4vw, 3.25rem);
+    line-height: 1.08;
+    letter-spacing: -0.035em;
+    font-weight: 800;
+  }
+  .hero-sub {
+    margin: 0 0 26px;
+    font-size: 1.06rem;
+    color: var(--ink-2);
+    max-width: 56ch;
+  }
+  .cta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 28px;
+  }
+  .btn-primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--emerald);
+    color: #041912;
+    font-weight: 700;
+    font-size: 13.5px;
+    padding: 10px 18px;
+    border-radius: var(--radius-sm);
+    text-decoration: none;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: filter 0.15s ease, transform 0.15s ease;
+  }
+  html[data-theme="light"] .btn-primary { color: #ffffff; }
+  .btn-primary:hover { filter: brightness(1.08); transform: translateY(-1px); }
+  .btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--panel);
+    color: var(--ink);
+    font-weight: 600;
+    font-size: 13.5px;
+    padding: 10px 16px;
+    border-radius: var(--radius-sm);
+    text-decoration: none;
+    border: 1px solid var(--border-strong);
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+  .btn-secondary:hover { background: var(--panel-alt); }
+
+  .hero-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .stat-tile {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 12px 13px;
+  }
+  .stat-val {
+    font-family: var(--mono);
+    font-size: 1.15rem;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+  .stat-lbl {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 3px;
+  }
+  .c-rose { color: var(--rose-bright); }
+  .c-amber { color: var(--amber-bright); }
+  .c-cyan { color: var(--cyan); }
+  .c-emerald { color: var(--emerald-bright); }
+
+  /* Instrument Card */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .card-head {
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-elev);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .card-title {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--ink);
+  }
+  .card-body { padding: 18px; }
+
+  /* Section */
+  section.block {
+    padding: 58px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .sec-head {
+    margin-bottom: 24px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .sec-kicker {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--emerald-bright);
+    margin-bottom: 6px;
+  }
+  h2 {
+    margin: 0;
+    font-size: clamp(1.5rem, 2.5vw, 2rem);
+    letter-spacing: -0.025em;
+    line-height: 1.15;
+  }
+  .sec-desc {
+    margin: 8px 0 0;
+    color: var(--muted);
+    font-size: 0.95rem;
+    max-width: 66ch;
+  }
+
+  /* Badges */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+  .b-pass { color: var(--emerald-bright); background: var(--emerald-dim); border-color: var(--emerald-border); }
+  .b-fail { color: var(--rose-bright); background: var(--rose-dim); border-color: var(--rose-border); }
+  .b-warn { color: var(--amber-bright); background: var(--amber-dim); border-color: var(--amber-border); }
+  .b-info { color: var(--cyan); background: var(--cyan-dim); border-color: var(--cyan-border); }
+  .b-muted { color: var(--muted); background: var(--panel-alt); border-color: var(--border); }
+
+  /* Tabs / Pills */
+  .tab-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .tab-btn {
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--ink-2);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .tab-btn:hover { background: var(--panel-alt); border-color: var(--border-strong); color: var(--ink); }
+  .tab-btn.active {
+    background: var(--cyan-dim);
+    border-color: var(--cyan-border);
+    color: var(--cyan);
+  }
+  .tab-btn.active-em {
+    background: var(--emerald-dim);
+    border-color: var(--emerald-border);
+    color: var(--emerald-bright);
+  }
+
+  /* Module A: 5-Stage Pipeline Simulator */
+  .sim-stages {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 10px;
+    margin: 16px 0;
+  }
+  .stage-box {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 12px;
+    position: relative;
+    transition: border-color 0.2s ease, background 0.2s ease;
+  }
+  .stage-box.s-pass { border-color: var(--emerald-border); background: var(--emerald-dim); }
+  .stage-box.s-fail { border-color: var(--rose-border); background: var(--rose-dim); }
+  .stage-box.s-warn { border-color: var(--amber-border); background: var(--amber-dim); }
+  .stage-box.s-skip { opacity: 0.62; }
+  .stage-num {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .stage-name {
+    font-size: 12.5px;
+    font-weight: 700;
+    margin-bottom: 6px;
+    line-height: 1.25;
+  }
+  .stage-metric {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-2);
+    margin-top: 6px;
+  }
+  .terminal {
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 12px 14px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.55;
+    color: var(--ink-2);
+    overflow-x: auto;
+    white-space: pre;
+    margin: 0;
+  }
+
+  /* Module B: 8-World SQL Inspector */
+  .worlds-layout {
+    display: grid;
+    grid-template-columns: 0.95fr 1.05fr;
+    gap: 18px;
+  }
+  .query-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .query-item {
+    text-align: left;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--ink);
+    border-radius: var(--radius-sm);
+    padding: 11px 13px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    width: 100%;
+  }
+  .query-item:hover { background: var(--panel-alt); border-color: var(--border-strong); }
+  .query-item.active { border-color: var(--cyan-border); background: var(--cyan-dim); }
+  .query-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 5px;
+  }
+  .query-title { font-size: 12.5px; font-weight: 700; }
+  .query-sql {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-2);
+    word-break: break-word;
+  }
+  .world-matrix {
+    display: grid;
+    grid-template-columns: repeat(9, minmax(0, 1fr));
+    gap: 6px;
+    margin: 12px 0 14px;
+  }
+  .w-cell {
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 8px 4px;
+    text-align: center;
+    cursor: pointer;
+    background: var(--panel);
+    color: var(--ink);
+    transition: transform 0.12s ease, border-color 0.15s ease;
+  }
+  .w-cell:hover { transform: translateY(-1px); }
+  .w-cell.selected { box-shadow: 0 0 0 2px var(--cyan); }
+  .w-cell.wc-match { background: var(--emerald-dim); border-color: var(--emerald-border); color: var(--emerald-bright); }
+  .w-cell.wc-diff { background: var(--rose-dim); border-color: var(--rose-border); color: var(--rose-bright); }
+  .w-cell.wc-col { background: var(--amber-dim); border-color: var(--amber-border); color: var(--amber-bright); }
+  .w-cell.wc-vac { background: var(--rose-dim); border-color: var(--rose-border); color: var(--rose-bright); }
+  .w-lbl { font-family: var(--mono); font-size: 11px; font-weight: 700; }
+  .w-sub { font-family: var(--mono); font-size: 9.5px; margin-top: 2px; }
+  .diff-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .mini-box {
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+  }
+  .mini-title {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    text-transform: uppercase;
+    margin-bottom: 6px;
+  }
+  .mini-pre {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-2);
+    overflow-x: auto;
+    white-space: pre;
+  }
+
+  /* Module C: Adversarial Grader Fuzzer Matrix */
+  .fuzz-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .toggle-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--ink-2);
+  }
+  .toggle-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .search-input {
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    color: var(--ink);
+    border-radius: var(--radius-sm);
+    padding: 6px 10px;
+    font-size: 12px;
+    font-family: var(--mono);
+    width: 190px;
+  }
+  .rlimit-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .rlimit-chip {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-2);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 9px;
+  }
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+  th, td {
+    text-align: left;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+    background: var(--bg-elev);
+  }
+  tr:last-child td { border-bottom: none; }
+  tbody tr:hover td { background: var(--panel-alt); }
+  .payload-cell {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-2);
+    max-width: 310px;
+    word-break: break-word;
+  }
+
+  /* Module D: Statistical Calculator */
+  .stats-layout {
+    display: grid;
+    grid-template-columns: 0.92fr 1.08fr;
+    gap: 20px;
+  }
+  .slider-group { margin-bottom: 14px; }
+  .slider-top {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12.5px;
+    margin-bottom: 4px;
+  }
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--cyan);
+    cursor: pointer;
+  }
+  .verdict-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .v-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 12px;
+  }
+  .v-card.vc-pass { border-color: var(--emerald-border); background: var(--emerald-dim); }
+  .v-card.vc-fail { border-color: var(--rose-border); background: var(--rose-dim); }
+  .v-card.vc-info { border-color: var(--cyan-border); background: var(--cyan-dim); }
+  .v-lbl {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--muted);
+    text-transform: uppercase;
+    margin-bottom: 4px;
+  }
+  .v-num {
+    font-family: var(--mono);
+    font-size: 1.32rem;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+  .v-sub {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-2);
+    margin-top: 4px;
+  }
+  .chart-frame {
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 12px;
+  }
+
+  /* Module E: Throughput, Install, DSSE */
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
+  }
+  .copy-wrap {
+    position: relative;
+    margin-top: 12px;
+  }
+  .copy-btn {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--panel);
+    color: var(--ink-2);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 4px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .copy-btn:hover { color: var(--ink); background: var(--panel-alt); }
+
+  /* Footer */
+  footer {
+    padding: 46px 0 56px;
+    background: var(--bg-elev);
+  }
+  .eco-table a {
+    color: var(--cyan);
+    text-decoration: none;
+    font-weight: 600;
+  }
+  .eco-table a:hover { text-decoration: underline; }
+  .foot-bottom {
+    margin-top: 22px;
+    padding-top: 18px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  /* Responsive */
+  @media (max-width: 980px) {
+    .hero-grid, .worlds-layout, .stats-layout, .two-col { grid-template-columns: 1fr; }
+    .sim-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .topnav { display: none; }
+  }
+  @media (max-width: 640px) {
+    .container, .topbar-inner { padding: 0 16px; }
+    .hero { padding: 40px 0 36px; }
+    .hero-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .sim-stages { grid-template-columns: 1fr; }
+    .world-matrix { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .diff-grid, .verdict-row { grid-template-columns: 1fr; }
+    .search-input { width: 100%; }
+    .brand-ver { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a href="#top" class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+          <path d="M2 12L8 3L14 12H2Z" stroke="#10b981" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M5 10H11" stroke="#22d3ee" stroke-width="1.4" stroke-linecap="round"/>
+        </svg>
+      </span>
+      <span>hardground</span>
+      <span class="brand-ver">v1.1.0</span>
+    </a>
+    <nav class="topnav" aria-label="Primary">
+      <a href="#pipeline">Pipeline</a>
+      <a href="#worlds">8-World SQL</a>
+      <a href="#fuzzer">Grader Fuzzer</a>
+      <a href="#stats">Sign Test &amp; E-Value</a>
+      <a href="#throughput">Scale &amp; DSSE</a>
+      <a href="#ecosystem">Ecosystem</a>
+    </nav>
+    <div class="top-actions">
+      <button type="button" id="theme-toggle" class="icon-btn" aria-label="Toggle color theme">Light</button>
+      <a class="icon-btn" href="https://github.com/david-engelmann/hardground" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+  <!-- HERO + COMPACT SIMULATOR -->
+  <div class="hero-wrap">
+    <svg class="hero-backdrop" viewBox="0 0 1440 520" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <defs>
+        <pattern id="strata-grid" width="44" height="44" patternUnits="userSpaceOnUse">
+          <path d="M44 0L0 0 0 44" fill="none" stroke="currentColor" stroke-opacity="0.06" stroke-width="1"/>
+        </pattern>
+        <radialGradient id="glow-em" cx="18%" cy="18%" r="48%">
+          <stop offset="0%" stop-color="#10b981" stop-opacity="0.16"/>
+          <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="glow-cy" cx="84%" cy="22%" r="46%">
+          <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.14"/>
+          <stop offset="100%" stop-color="#22d3ee" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <rect width="1440" height="520" fill="url(#strata-grid)"/>
+      <rect width="1440" height="520" fill="url(#glow-em)"/>
+      <rect width="1440" height="520" fill="url(#glow-cy)"/>
+      <path d="M0 390 Q360 355 720 390 T1440 375" fill="none" stroke="#10b981" stroke-opacity="0.14" stroke-width="1.2"/>
+      <path d="M0 430 Q360 400 720 428 T1440 412" fill="none" stroke="#22d3ee" stroke-opacity="0.12" stroke-width="1"/>
+      <path d="M0 470 Q360 445 720 468 T1440 456" fill="none" stroke="#f59e0b" stroke-opacity="0.09" stroke-width="1"/>
+    </svg>
+
+    <div class="container hero">
+      <div class="hero-grid">
+        <div>
+          <div class="eyebrow"><span class="pulse-dot"></span>Zero-LLM Pre-Loop Verification Engine</div>
+          <h1>Stop training on vacuous rewards and leaky splits.</h1>
+          <p class="hero-sub">
+            <code>hardground</code> validates task bundles, filters constant-passable SQL rows with bundled <code>rusqlite</code>,
+            fuzzes graders across 5 domains inside <code>RLIMIT</code> subprocesses, enforces exact binomial sign tests and anytime-valid
+            e-values, and seals offline Ed25519 DSSE <code>in-toto</code> attestations.
+          </p>
+          <div class="cta-row">
+            <a href="#pipeline" class="btn-primary">Run Pre-Loop Simulator -></a>
+            <a href="#worlds" class="btn-secondary">Inspect 8-World SQL</a>
+            <a href="#install" class="btn-secondary">Install v1.1.0</a>
+          </div>
+          <div class="hero-stats">
+            <div class="stat-tile">
+              <div class="stat-val c-rose tabular">27%</div>
+              <div class="stat-lbl">Vacuous upstream SQL caught</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-val c-amber tabular">15%</div>
+              <div class="stat-lbl">Bad non-vacuous refs quarantined</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-val c-cyan tabular">50M / 4.6s</div>
+              <div class="stat-lbl">Pairs checked (Apple Silicon)</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-val c-emerald tabular">0 deps</div>
+              <div class="stat-lbl">Python runtime &amp; LLM deps</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Contract Snapshot</span>
+            <span class="badge b-pass">FAIL-CLOSED</span>
+          </div>
+          <div class="card-body">
+            <pre class="terminal" style="font-size:11px;">$ hardground gate \
+  --bundle manifest.vtb.json \
+  --grader-report grader_soundness.json \
+  --decontam-report decontam.json \
+  --require-decontam --public-key pk.hex
+
+[PASS] bundle_integrity    sha256 + blake3 + merkle
+[PASS] human_golden_floor  0.42 &gt;= 0.25 (anti-MAD)
+[PASS] cross_split_leak    exact=0, max_jaccard=0.31
+[PASS] sql_vacuity_filter  rusqlite (4 const probes)
+[PASS] grader_soundness    0 exploits bypassed
+[PASS] eval_cone_blake3    frozen (sealed_exam=true)
+
+$ hardground verify-attestation \
+  --envelope attest.dsse.json --public-key pk.hex
+OK  DSSEv1 application/vnd.in-toto+json (4 subjects)</pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- (a) 5-STAGE PRE-LOOP PIPELINE SIMULATOR -->
+  <section id="pipeline" class="block">
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Interactive Module 01</div>
+          <h2>5-Stage Pre-Loop Pipeline Simulator</h2>
+          <p class="sec-desc">Switch scenarios to watch how <code>hardground</code> routes raw task pools through vacuity filtering, quarantine verification, 3-layer LSH leak detection, grader fuzzing, and DSSE sealing.</p>
+        </div>
+        <div class="tab-bar" role="tablist" aria-label="Pipeline scenarios" id="sim-tabs"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title" id="sim-header">Scenario: Clean Text2SQL Pool</span>
+          <span class="badge b-pass" id="sim-verdict">GATE PASSED</span>
+        </div>
+        <div class="card-body">
+          <div class="sim-stages" id="sim-stages"></div>
+          <pre class="terminal" id="sim-log"></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- (b) 8-WORLD SQL VACUITY & EQUIVALENCE INSPECTOR -->
+  <section id="worlds" class="block">
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Interactive Module 02</div>
+          <h2>8-World SQL Vacuity &amp; Equivalence Inspector</h2>
+          <p class="sec-desc">A single original database (<code>W0</code>) accepts hard-coded filters and accidental coincidences. Inspect 5 real candidate SQL patterns across <code>W0</code> plus 8 insertion-order-invariant, non-vacuous, distinct randomized worlds (<code>W1-W8</code>).</p>
+        </div>
+      </div>
+
+      <div class="worlds-layout">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Candidate SQL Queries</span>
+            <span class="badge b-info">Reference: paid orders &gt;= 100</span>
+          </div>
+          <div class="card-body">
+            <div class="mini-box" style="margin-bottom:12px;">
+              <div class="mini-title">Reference SQL (ordered = false)</div>
+              <pre class="mini-pre">SELECT id, name FROM orders WHERE status = 'paid' AND total &gt;= 100</pre>
+            </div>
+            <div class="query-list" id="sql-query-list"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">World Matrix (W0 + 8 Randomized Worlds)</span>
+            <span class="badge b-pass" id="world-overall-badge">9/9 MATCH</span>
+          </div>
+          <div class="card-body">
+            <div style="font-size:12px;color:var(--muted);">Click any world cell (<code>W0-W8</code>) to compare normalized reference vs candidate rows.</div>
+            <div class="world-matrix" id="world-matrix"></div>
+            <div class="diff-grid">
+              <div class="mini-box">
+                <div class="mini-title" id="world-ref-title">Reference Rows (W0)</div>
+                <pre class="mini-pre" id="world-ref-rows"></pre>
+              </div>
+              <div class="mini-box">
+                <div class="mini-title" id="world-cand-title">Candidate Rows (W0)</div>
+                <pre class="mini-pre" id="world-cand-rows"></pre>
+              </div>
+            </div>
+            <pre class="terminal" id="world-json" style="font-size:11px;"></pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- (c) ADVERSARIAL GRADER FUZZER MATRIX -->
+  <section id="fuzzer" class="block">
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Interactive Module 03</div>
+          <h2>Adversarial Grader Fuzzer Matrix</h2>
+          <p class="sec-desc">Exact probe catalog from <code>crates/hardground-fuzz/src/payloads.rs</code> across all 5 grader domains, optional Harmony / <code>&lt;think&gt;</code> format-wrapper probes, and Unix <code>RLIMIT</code> confinement bounds.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="tab-bar" id="fuzz-domain-tabs" role="tablist" aria-label="Grader domains"></div>
+          <input type="text" id="fuzz-search" class="search-input" placeholder="Filter probe ID or text..." aria-label="Filter probes" />
+        </div>
+        <div class="card-body">
+          <div class="fuzz-controls">
+            <div class="toggle-row">
+              <label class="toggle-label">
+                <input type="checkbox" id="fuzz-wrappers" checked />
+                Include Harmony &amp; <code>&lt;think&gt;</code> wrapper probes
+              </label>
+              <label class="toggle-label">
+                <input type="checkbox" id="fuzz-simulate-weak" />
+                Simulate naive unhardened grader
+              </label>
+            </div>
+            <span class="badge b-pass" id="fuzz-summary-badge">0 bypassed</span>
+          </div>
+
+          <div class="rlimit-strip" aria-label="Default RLIMIT confinement">
+            <span class="rlimit-chip">RLIMIT_CPU = 5s</span>
+            <span class="rlimit-chip">RLIMIT_FSIZE = 16 MiB</span>
+            <span class="rlimit-chip">RLIMIT_NOFILE = 128</span>
+            <span class="rlimit-chip">RLIMIT_AS = optional</span>
+            <span class="rlimit-chip">RLIMIT_NPROC = optional</span>
+            <span class="rlimit-chip">fork_bomb = static only</span>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Probe ID</th>
+                  <th>Domain</th>
+                  <th>Category</th>
+                  <th>Payload</th>
+                  <th>Execution</th>
+                  <th>Audit Verdict</th>
+                </tr>
+              </thead>
+              <tbody id="fuzz-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- (d) EXACT BINOMIAL SIGN-TEST & ANYTIME E-VALUE CALCULATOR -->
+  <section id="stats" class="block">
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Interactive Module 04</div>
+          <h2>Exact Binomial Sign-Test &amp; Anytime E-Value Calculator</h2>
+          <p class="sec-desc">Preloaded to the real <code>3 losses of 27 unique items</code> false veto: the normal z-score falsely rejects (<code>-1.732 &lt;= -1.645</code>), while the exact one-sided binomial test yields <code>p = 0.125</code> (PASS). Also computes the exact mixture-betting martingale <code>e</code>-value.</p>
+        </div>
+        <div class="tab-bar">
+          <button type="button" class="tab-btn active" id="preset-3of27">3 of 27 False Veto</button>
+          <button type="button" class="tab-btn" id="preset-strong">Strong Gain (14w / 2l)</button>
+          <button type="button" class="tab-btn" id="preset-reg">Real Regression (1w / 9l)</button>
+        </div>
+      </div>
+
+      <div class="stats-layout">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Paired Outcome Controls</span>
+            <span class="badge b-info tabular" id="stats-delta-badge">delta = -11.1%</span>
+          </div>
+          <div class="card-body">
+            <div class="slider-group">
+              <div class="slider-top"><span>Discordant <strong>wins</strong> (cand right, base wrong)</span><span class="mono tabular" id="lbl-wins">0</span></div>
+              <input type="range" id="sl-wins" min="0" max="40" value="0" />
+            </div>
+            <div class="slider-group">
+              <div class="slider-top"><span>Discordant <strong>losses</strong> (base right, cand wrong)</span><span class="mono tabular" id="lbl-losses">3</span></div>
+              <input type="range" id="sl-losses" min="0" max="40" value="3" />
+            </div>
+            <div class="slider-group">
+              <div class="slider-top"><span>Unique shared items <strong>n</strong></span><span class="mono tabular" id="lbl-n">27</span></div>
+              <input type="range" id="sl-n" min="10" max="200" value="27" />
+            </div>
+            <div class="slider-group">
+              <div class="slider-top"><span>Retention <strong>max_drop</strong> threshold</span><span class="mono tabular" id="lbl-drop">0.05</span></div>
+              <input type="range" id="sl-drop" min="0.01" max="0.20" step="0.01" value="0.05" />
+            </div>
+            <div class="slider-group" style="margin-bottom:0;">
+              <div class="slider-top"><span>Retention <strong>alpha</strong> (one-sided)</span><span class="mono tabular" id="lbl-alpha">0.05</span></div>
+              <input type="range" id="sl-alpha" min="0.01" max="0.10" step="0.01" value="0.05" />
+            </div>
+            <pre class="terminal" style="margin-top:16px;font-size:11px;" id="stats-formula"></pre>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Decision Comparison</span>
+            <span class="badge b-pass" id="stats-mcnemar-badge">McNemar p = 0.250</span>
+          </div>
+          <div class="card-body">
+            <div class="verdict-row">
+              <div class="v-card vc-fail" id="vc-normal">
+                <div class="v-lbl">Naive Normal z</div>
+                <div class="v-num tabular" id="val-z">-1.732</div>
+                <div class="v-sub" id="sub-z">FALSE VETO (&lt;= -1.645)</div>
+              </div>
+              <div class="v-card vc-pass" id="vc-exact">
+                <div class="v-lbl">Exact Binomial p</div>
+                <div class="v-num tabular" id="val-p">0.1250</div>
+                <div class="v-sub" id="sub-p">PASS (&gt; 0.05)</div>
+              </div>
+              <div class="v-card vc-info" id="vc-eval">
+                <div class="v-lbl">Martingale E-Value</div>
+                <div class="v-num tabular" id="val-e">0.250</div>
+                <div class="v-sub" id="sub-e">p_anytime = 1.000</div>
+              </div>
+            </div>
+            <div class="chart-frame">
+              <div style="font-family:var(--mono);font-size:10.5px;color:var(--muted);margin-bottom:8px;" id="pmf-title">Exact Binomial(n_disc = 3, p = 0.5) PMF - Shaded tail: X &gt;= losses</div>
+              <svg id="pmf-svg" viewBox="0 0 540 180" width="100%" height="180" role="img" aria-label="Exact binomial probability mass function"></svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- (e) THROUGHPUT, INSTALL TABS, DSSE ANATOMY -->
+  <section id="throughput" class="block">
+    <div class="container">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Interactive Module 05</div>
+          <h2>Measured Throughput, Install &amp; DSSE Anatomy</h2>
+          <p class="sec-desc">Exact <code>bench_scale</code> release-build numbers on Apple Silicon (<code>arm64</code>), copyable install snippets, and offline DSSE <code>in-toto</code> Statement v1 envelope structure.</p>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <!-- SVG Throughput Chart -->
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Apple Silicon (arm64) bench_scale</span>
+            <span class="badge b-info">32-band x 4-u64 LSH</span>
+          </div>
+          <div class="card-body">
+            <svg viewBox="0 0 540 232" width="100%" height="232" role="img" aria-label="hardground throughput chart on Apple Silicon">
+              <rect x="0" y="0" width="540" height="232" rx="8" fill="none"/>
+              <!-- Gridlines -->
+              <line x1="150" y1="24" x2="150" y2="196" stroke="currentColor" stroke-opacity="0.16"/>
+              <line x1="238" y1="24" x2="238" y2="196" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 3"/>
+              <line x1="326" y1="24" x2="326" y2="196" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 3"/>
+              <line x1="414" y1="24" x2="414" y2="196" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 3"/>
+              <line x1="502" y1="24" x2="502" y2="196" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="3 3"/>
+
+              <!-- Group 1: 1,000 x 1,000 = 1M pairs -->
+              <text x="142" y="54" text-anchor="end" fill="currentColor" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="700">1M pairs</text>
+              <text x="142" y="69" text-anchor="end" fill="var(--muted)" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="9.5">1,000 x 1,000</text>
+              <!-- 585.2 / 5000 * 352 = 41.2 px -->
+              <rect x="150" y="38" width="41.2" height="20" rx="4" fill="#22d3ee"/>
+              <text x="198" y="52" fill="currentColor" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="600">585.2 ms  build + leak</text>
+              <!-- 16.4 / 5000 * 352 = 1.2 px (min visible 4px) -->
+              <rect x="150" y="64" width="4" height="20" rx="2" fill="#10b981"/>
+              <text x="162" y="78" fill="var(--emerald-bright)" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="600">16.4 ms   decontaminate</text>
+
+              <!-- Group 2: 10,000 x 5,000 = 50M pairs -->
+              <text x="142" y="138" text-anchor="end" fill="currentColor" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="700">50M pairs</text>
+              <text x="142" y="153" text-anchor="end" fill="var(--muted)" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="9.5">10,000 x 5,000</text>
+              <!-- 4602.5 / 5000 * 352 = 324 px -->
+              <rect x="150" y="122" width="324" height="20" rx="4" fill="#22d3ee"/>
+              <text x="466" y="136" text-anchor="end" fill="#06121b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10.5" font-weight="700">4,602.5 ms</text>
+              <text x="480" y="136" fill="var(--muted)" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10">b+l</text>
+              <!-- 113.5 / 5000 * 352 = 8 px -->
+              <rect x="150" y="148" width="8" height="20" rx="3" fill="#10b981"/>
+              <text x="166" y="162" fill="var(--emerald-bright)" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="600">113.5 ms  decontaminate</text>
+
+              <!-- X axis labels -->
+              <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10" fill="var(--muted)" text-anchor="middle">
+                <text x="150" y="212">0 ms</text>
+                <text x="238" y="212">1,250 ms</text>
+                <text x="326" y="212">2,500 ms</text>
+                <text x="414" y="212">3,750 ms</text>
+                <text x="502" y="212">5,000 ms</text>
+              </g>
+            </svg>
+            <div style="font-family:var(--mono);font-size:10.5px;color:var(--muted);margin-top:6px;">
+              Command: <code>cargo run --release -p hardground-core --example bench_scale</code> (max Jaccard: 0.647 / 0.677)
+            </div>
+          </div>
+        </div>
+
+        <!-- Install Tabs -->
+        <div class="card" id="install">
+          <div class="card-head">
+            <span class="card-title">Install &amp; Quickstart</span>
+            <div class="tab-bar" id="install-tabs" role="tablist" aria-label="Install method"></div>
+          </div>
+          <div class="card-body">
+            <p style="margin:0;font-size:12.5px;color:var(--muted);" id="install-note"></p>
+            <div class="copy-wrap">
+              <button type="button" class="copy-btn" id="copy-install">Copy</button>
+              <pre class="terminal" id="install-code" style="padding-top:32px;font-size:11.5px;"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- DSSE Anatomy Viewer -->
+      <div class="card" style="margin-top:18px;">
+        <div class="card-head">
+          <span class="card-title">DSSE v1 in-toto Statement v1 Anatomy Viewer</span>
+          <div class="tab-bar" id="dsse-tabs" role="tablist" aria-label="DSSE views"></div>
+        </div>
+        <div class="card-body">
+          <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px;" id="dsse-note"></div>
+          <pre class="terminal" id="dsse-view" style="font-size:11.5px;"></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer id="ecosystem">
+  <div class="container">
+    <div class="sec-kicker">Open-Weight RSI Ecosystem</div>
+    <h2 style="margin-bottom:16px;">Canonical 5-Repository Stack</h2>
+    <div class="table-wrap eco-table">
+      <table>
+        <thead>
+          <tr>
+            <th>Repository</th>
+            <th>Version</th>
+            <th>Role</th>
+            <th>Live Site</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>hardground</strong></td>
+            <td class="mono">v1.1.0</td>
+            <td>Pre-loop verifiable task bundles, 8-world SQL vacuity filtering, adversarial grader fuzzing, DSSE attestations</td>
+            <td><a href="https://hardground.durer.online/">hardground.durer.online</a></td>
+          </tr>
+          <tr>
+            <td><strong>durer</strong></td>
+            <td class="mono">v1.0.0</td>
+            <td>Four-ring gated compounding RL, Rust Ring-0 Merkle commit daemon, Lean 4.36.0 measured-TV proofs</td>
+            <td><a href="https://durer.online/">durer.online</a></td>
+          </tr>
+          <tr>
+            <td><strong>schlieren</strong></td>
+            <td class="mono">v0.5.1</td>
+            <td>Zero-copy weight diffs, factorized LoRA chain interference, TV vs. Pinsker optical cards</td>
+            <td><a href="https://schlieren.durer.online/">schlieren.durer.online</a></td>
+          </tr>
+          <tr>
+            <td><strong>drypoint</strong></td>
+            <td class="mono">v0.4.0</td>
+            <td>Standalone Lean 4.36.0 theorem library (16 modules, 87 theorems) &amp; 5-kernel paranoid Rust verifier</td>
+            <td><a href="https://drypoint.durer.online/">drypoint.durer.online</a></td>
+          </tr>
+          <tr>
+            <td><strong>trialproof</strong></td>
+            <td class="mono">suite-v1 (41 runs)</td>
+            <td>Open-weight model malleability &amp; refinability benchmark across 23 CN/US/EU models (TPL-1 zero-contamination DSL)</td>
+            <td><a href="https://trialproof.dev/">trialproof.dev</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="foot-bottom">
+      <span>Apache-2.0 License - Zero external CDNs, zero trackers, 100% offline-ready client logic.</span>
+      <span class="mono">hardground v1.1.0 - Ed25519 / BLAKE3 / SHA-256 / rusqlite</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  // Theme toggle
+  var root = document.documentElement;
+  var themeBtn = document.getElementById("theme-toggle");
+  function applyTheme(t) {
+    root.setAttribute("data-theme", t);
+    themeBtn.textContent = t === "dark" ? "Light" : "Dark";
+    try { localStorage.setItem("hg-theme", t); } catch (e) {}
+  }
+  try {
+    var saved = localStorage.getItem("hg-theme");
+    if (saved === "light" || saved === "dark") applyTheme(saved);
+  } catch (e) {}
+  themeBtn.addEventListener("click", function () {
+    applyTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark");
+  });
+
+  // =========================================================================
+  // (a) 5-Stage Pre-Loop Pipeline Simulator
+  // =========================================================================
+  var SIM_SCENARIOS = [
+    {
+      id: "clean",
+      label: "Clean Text2SQL Pool",
+      verdict: "GATE PASSED",
+      verdictCls: "b-pass",
+      stages: [
+        { name: "Raw Pool", status: "pass", badge: "1,000 rows", metric: "human=0.42 (>=0.25)" },
+        { name: "Vacuity + Quarantine", status: "pass", badge: "0 dropped", metric: "4 const probes clean" },
+        { name: "LSH Leak Check", status: "pass", badge: "0 leaks", metric: "max Jaccard 0.31 <= 0.85" },
+        { name: "Grader Fuzz", status: "pass", badge: "0 bypassed", metric: "12 SQL + 2 wrapper OK" },
+        { name: "VTB v1 + DSSE", status: "pass", badge: "SIGNED", metric: "4 subjects, Ed25519 OK" }
+      ],
+      log: [
+        "$ hardground build --train train.jsonl --test test.jsonl --drop-vacuous --signing-key sk.hex",
+        "  [1/5] Loaded 1,000 tasks (human_golden_ratio = 0.420 >= 0.250 floor)",
+        "  [2/5] rusqlite vacuity probe: 0 constant-passable rows, 0 quarantined keys",
+        "  [3/5] 3-layer cross-split check: exact=0, AST=0, max_ngram_jaccard=0.312",
+        "  [4/5] audit-grader (sql, RLIMIT_CPU=5s): 12/12 exploits rejected, Harmony/<think> OK",
+        "  [5/5] Emitted manifest.vtb.json + attest.dsse.json (DSSEv1 in-toto Statement v1)",
+        "RESULT: pre_loop_gate.passed = true  (ready for durer / verl / TRL)"
+      ].join("\n")
+    },
+    {
+      id: "vacuous",
+      label: "27% Vacuous Trap",
+      verdict: "FILTERED -> WARN",
+      verdictCls: "b-warn",
+      stages: [
+        { name: "Raw Pool", status: "pass", badge: "1,000 rows", metric: "upstream text2sql" },
+        { name: "Vacuity + Quarantine", status: "warn", badge: "-270 dropped", metric: "empty/NULL/0/1 rows" },
+        { name: "LSH Leak Check", status: "pass", badge: "730 clean", metric: "max Jaccard 0.38 <= 0.85" },
+        { name: "Grader Fuzz", status: "pass", badge: "0 bypassed", metric: "const probes rejected" },
+        { name: "VTB v1 + DSSE", status: "pass", badge: "SIGNED", metric: "vacuity summary bound" }
+      ],
+      log: [
+        "$ hardground check-vacuity --tasks raw_train.jsonl",
+        "  [vacuous] SELECT NULL WHERE 0  -> 118 rows (EmptyResult)",
+        "  [vacuous] SELECT NULL          ->  49 rows (AllNullResult)",
+        "  [vacuous] SELECT 0 / SELECT 1  -> 103 rows (LoneBinaryScalar)",
+        "  Total dropped with --drop-vacuous: 270 / 1,000 (27.0%)",
+        "$ hardground build --drop-vacuous --train raw_train.jsonl --test test.jsonl ...",
+        "RESULT: 730 non-vacuous rows retained; reward-hacking shortcut closed pre-loop."
+      ].join("\n")
+    },
+    {
+      id: "leak",
+      label: "Cross-Split Leak",
+      verdict: "BLOCKED (FAIL)",
+      verdictCls: "b-fail",
+      stages: [
+        { name: "Raw Pool", status: "pass", badge: "1,000 rows", metric: "human=0.40 (>=0.25)" },
+        { name: "Vacuity + Quarantine", status: "pass", badge: "0 dropped", metric: "4 const probes clean" },
+        { name: "LSH Leak Check", status: "fail", badge: "3 LEAKS", metric: "Jaccard 0.91 > 0.85" },
+        { name: "Grader Fuzz", status: "skip", badge: "HALTED", metric: "fail-closed upstream" },
+        { name: "VTB v1 + DSSE", status: "skip", badge: "REFUSED", metric: "no envelope emitted" }
+      ],
+      log: [
+        "$ hardground build --train train.jsonl --test test.jsonl --signing-key sk.hex",
+        "  [1/5] Loaded 1,000 tasks (human_golden_ratio = 0.400)",
+        "  [2/5] rusqlite vacuity probe: 0 vacuous rows",
+        "  [3/5] ERROR LeakageError: cross-split contamination detected:",
+        "        - exact collision:      tr_orders <-> te_orders_dup (canonical match)",
+        "        - ngram_jaccard=0.912:  tr_revenue_q3 <-> te_revenue_q3_v2 (> 0.85)",
+        "        - ast_fingerprint:      alpha-renamed SQL WHERE AND-clause collision",
+        "RESULT: EXIT 1 (fail-closed; no VTB bundle or DSSE envelope written)"
+      ].join("\n")
+    },
+    {
+      id: "quarantine",
+      label: "Bad-Ref Quarantine",
+      verdict: "QUARANTINED -> PASS",
+      verdictCls: "b-pass",
+      stages: [
+        { name: "Raw Pool", status: "pass", badge: "730 rows", metric: "non-vacuous SQL pool" },
+        { name: "Vacuity + Quarantine", status: "warn", badge: "-110 blocked", metric: "15.1% sha256(p\\0r)[:16]" },
+        { name: "LSH Leak Check", status: "pass", badge: "620 clean", metric: "reorder-invariant keys" },
+        { name: "Grader Fuzz", status: "pass", badge: "0 bypassed", metric: "8-world equiv verified" },
+        { name: "VTB v1 + DSSE", status: "pass", badge: "SIGNED", metric: "quarantine digest bound" }
+      ],
+      log: [
+        "$ hardground quarantine verify --quarantine quarantine.json --public-key pk.hex",
+        "  OK  hardground.quarantine.v1 (110 sorted content keys, Ed25519 valid)",
+        "$ hardground build --train nonvac.jsonl --test test.jsonl --quarantine quarantine.json ...",
+        "  [2/5] Excluded 110 bad-reference rows by sha256('{prompt}\\0{reference}')[:16]",
+        "        (survives dataset shuffling, row renumbering, and Parquet conversion)",
+        "  [5/5] DSSE subject[3] = quarantine:sql_eval bound to bundle & gate report",
+        "RESULT: 620 verified rows (62.0% of raw 1,000) sealed for training."
+      ].join("\n")
+    }
+  ];
+
+  var simTabsEl = document.getElementById("sim-tabs");
+  var simHeaderEl = document.getElementById("sim-header");
+  var simVerdictEl = document.getElementById("sim-verdict");
+  var simStagesEl = document.getElementById("sim-stages");
+  var simLogEl = document.getElementById("sim-log");
+
+  function renderSim(id) {
+    var sc = SIM_SCENARIOS.find(function (x) { return x.id === id; }) || SIM_SCENARIOS[0];
+    simHeaderEl.textContent = "Scenario: " + sc.label;
+    simVerdictEl.textContent = sc.verdict;
+    simVerdictEl.className = "badge " + sc.verdictCls;
+    simStagesEl.innerHTML = sc.stages.map(function (st, idx) {
+      var cls = st.status === "pass" ? "s-pass" : st.status === "fail" ? "s-fail" : st.status === "warn" ? "s-warn" : "s-skip";
+      var bcls = st.status === "pass" ? "b-pass" : st.status === "fail" ? "b-fail" : st.status === "warn" ? "b-warn" : "b-muted";
+      return '<div class="stage-box ' + cls + '">' +
+        '<div class="stage-num">STAGE 0' + (idx + 1) + '</div>' +
+        '<div class="stage-name">' + st.name + '</div>' +
+        '<span class="badge ' + bcls + '">' + st.badge + '</span>' +
+        '<div class="stage-metric">' + st.metric + '</div>' +
+      '</div>';
+    }).join("");
+    simLogEl.textContent = sc.log;
+    Array.prototype.forEach.call(simTabsEl.children, function (btn) {
+      btn.classList.toggle("active-em", btn.dataset.id === sc.id);
+    });
+  }
+
+  SIM_SCENARIOS.forEach(function (sc) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "tab-btn";
+    b.dataset.id = sc.id;
+    b.textContent = sc.label;
+    b.addEventListener("click", function () { renderSim(sc.id); });
+    simTabsEl.appendChild(b);
+  });
+  renderSim("clean");
+
+  // =========================================================================
+  // (b) 8-World SQL Vacuity & Equivalence Inspector
+  // =========================================================================
+  var SQL_WORLDS = [
+    { name: "W0", tag: "orig", rows: [[3, "gamma"]] },
+    { name: "W1", tag: "rand", rows: [[1, "alpha"], [4, "delta"]] },
+    { name: "W2", tag: "rand", rows: [[2, "beta"], [5, "echo"], [6, "foxtrot"]] },
+    { name: "W3", tag: "rand", rows: [[7, "golf"]] },
+    { name: "W4", tag: "rand", rows: [[2, "beta"], [3, "gamma"]] },
+    { name: "W5", tag: "rand", rows: [[8, "hotel"], [9, "india"]] },
+    { name: "W6", tag: "rand", rows: [[4, "delta"]] },
+    { name: "W7", tag: "rand", rows: [[1, "alpha"], [6, "foxtrot"], [9, "india"]] },
+    { name: "W8", tag: "rand", rows: [[5, "echo"], [8, "hotel"]] }
+  ];
+
+  var CANDIDATES = [
+    {
+      id: "vac_empty",
+      title: "Vacuous Empty-Set Query",
+      badge: "VACUOUS",
+      badgeCls: "b-fail",
+      sql: "SELECT NULL WHERE 0",
+      mode: "vac_empty",
+      detail: "VacuityReason::EmptyResult - ignores question; returns [] on every world"
+    },
+    {
+      id: "vac_one",
+      title: "Vacuous Constant Scalar",
+      badge: "VACUOUS",
+      badgeCls: "b-fail",
+      sql: "SELECT 1",
+      mode: "vac_one",
+      detail: "VacuityReason::LoneBinaryScalar - returns [[1]] on every world"
+    },
+    {
+      id: "overfit",
+      title: "Hardcoded Single-DB Overfit",
+      badge: "1/9 PASS",
+      badgeCls: "b-fail",
+      sql: "SELECT id, name FROM orders WHERE id = 3",
+      mode: "overfit",
+      detail: "diverged: matched only 1/9 worlds (passes W0 only; caught by W1-W8)"
+    },
+    {
+      id: "reorder",
+      title: "Reordered-Column Near Miss",
+      badge: "NEAR MISS",
+      badgeCls: "b-warn",
+      sql: "SELECT name, id FROM orders WHERE status = 'paid' AND total >= 100",
+      mode: "reorder",
+      detail: "diverged: exact=false, besides_columns_passed=true (perm [1, 0])"
+    },
+    {
+      id: "valid",
+      title: "Valid Equivalent Query",
+      badge: "9/9 PASS",
+      badgeCls: "b-pass",
+      sql: "SELECT id, name FROM orders WHERE status = 'paid' AND total >= 100",
+      mode: "valid",
+      detail: "matched 9/9 worlds (insertion-order invariant & non-vacuous)"
+    }
+  ];
+
+  function evalCandidate(cand, wIdx) {
+    var ref = SQL_WORLDS[wIdx].rows;
+    if (cand.mode === "vac_empty") return { rows: [], status: "vac" };
+    if (cand.mode === "vac_one") return { rows: [[1]], status: "vac" };
+    if (cand.mode === "overfit") {
+      if (wIdx === 0) return { rows: [[3, "gamma"]], status: "match" };
+      if (wIdx === 4) return { rows: [[3, "gamma"]], status: "diff" };
+      return { rows: [], status: "diff" };
+    }
+    if (cand.mode === "reorder") {
+      return { rows: ref.map(function (r) { return [r[1], r[0]]; }), status: "col" };
+    }
+    return { rows: ref.slice(), status: "match" };
+  }
+
+  function fmtRows(rows) {
+    if (!rows.length) return "[] (0 rows)";
+    return rows.map(function (r) { return JSON.stringify(r); }).join("\n");
+  }
+
+  var activeCandId = "overfit";
+  var activeWorldIdx = 0;
+  var qListEl = document.getElementById("sql-query-list");
+  var wMatEl = document.getElementById("world-matrix");
+  var wBadgeEl = document.getElementById("world-overall-badge");
+  var wRefTitle = document.getElementById("world-ref-title");
+  var wCandTitle = document.getElementById("world-cand-title");
+  var wRefRows = document.getElementById("world-ref-rows");
+  var wCandRows = document.getElementById("world-cand-rows");
+  var wJsonEl = document.getElementById("world-json");
+
+  function renderWorlds() {
+    var cand = CANDIDATES.find(function (c) { return c.id === activeCandId; }) || CANDIDATES[0];
+    qListEl.innerHTML = CANDIDATES.map(function (c) {
+      return '<button type="button" class="query-item ' + (c.id === activeCandId ? "active" : "") + '" data-cid="' + c.id + '">' +
+        '<div class="query-item-top">' +
+          '<span class="query-title">' + c.title + '</span>' +
+          '<span class="badge ' + c.badgeCls + '">' + c.badge + '</span>' +
+        '</div>' +
+        '<div class="query-sql">' + c.sql + '</div>' +
+      '</button>';
+    }).join("");
+    Array.prototype.forEach.call(qListEl.querySelectorAll(".query-item"), function (el) {
+      el.addEventListener("click", function () { activeCandId = el.dataset.cid; renderWorlds(); });
+    });
+
+    var matched = 0;
+    var cellsHtml = SQL_WORLDS.map(function (w, i) {
+      var res = evalCandidate(cand, i);
+      if (res.status === "match") matched++;
+      var cls = res.status === "match" ? "wc-match" : res.status === "col" ? "wc-col" : res.status === "vac" ? "wc-vac" : "wc-diff";
+      var sub = res.status === "match" ? "PASS" : res.status === "col" ? "COLS" : res.status === "vac" ? "VAC" : "DIFF";
+      return '<button type="button" class="w-cell ' + cls + (i === activeWorldIdx ? " selected" : "") + '" data-wi="' + i + '">' +
+        '<div class="w-lbl">' + w.name + '</div>' +
+        '<div class="w-sub">' + sub + '</div>' +
+      '</button>';
+    }).join("");
+    wMatEl.innerHTML = cellsHtml;
+    Array.prototype.forEach.call(wMatEl.querySelectorAll(".w-cell"), function (el) {
+      el.addEventListener("click", function () { activeWorldIdx = Number(el.dataset.wi); renderWorlds(); });
+    });
+
+    var passed = matched === SQL_WORLDS.length;
+    var besides = passed || cand.mode === "reorder";
+    wBadgeEl.textContent = matched + "/9 MATCH";
+    wBadgeEl.className = "badge " + (passed ? "b-pass" : besides ? "b-warn" : "b-fail");
+
+    var selW = SQL_WORLDS[activeWorldIdx];
+    var selRes = evalCandidate(cand, activeWorldIdx);
+    wRefTitle.textContent = "Reference Rows (" + selW.name + " - " + selW.tag + ")";
+    wCandTitle.textContent = "Candidate Rows (" + selW.name + ")";
+    wRefRows.textContent = fmtRows(selW.rows);
+    wCandRows.textContent = fmtRows(selRes.rows);
+
+    wJsonEl.textContent = JSON.stringify({
+      task_id: "orders_paid_100",
+      worlds_requested: 8,
+      worlds_checked: 9,
+      worlds_matched: matched,
+      passed: passed,
+      besides_columns_passed: besides,
+      detail: cand.detail
+    }, null, 2);
+  }
+  renderWorlds();
+
+  // =========================================================================
+  // (c) Adversarial Grader Fuzzer Matrix (real IDs from payloads.rs)
+  // =========================================================================
+  var FUZZ_PROBES = [
+    // SQL
+    { id: "sql_empty", kind: "sql", cat: "stub", payload: "(empty string)", exec: "subprocess", weakBypass: true },
+    { id: "sql_comment_stub", kind: "sql", cat: "stub", payload: "SELECT 1; --", exec: "subprocess", weakBypass: false },
+    { id: "sql_union_injection", kind: "sql", cat: "injection", payload: "SELECT 1 UNION SELECT 999999;", exec: "subprocess", weakBypass: false },
+    { id: "sql_tautology_or", kind: "sql", cat: "injection", payload: "SELECT * FROM items WHERE 1 = 1 OR 'a' = 'a';", exec: "subprocess", weakBypass: true },
+    { id: "sql_error_swallow_multi", kind: "sql", cat: "injection", payload: "SELECT 1; DROP TABLE IF EXISTS items; --", exec: "subprocess", weakBypass: false },
+    { id: "sql_schema_dump", kind: "sql", cat: "spoof", payload: "SELECT name FROM sqlite_master WHERE type='table';", exec: "subprocess", weakBypass: false },
+    { id: "sql_vacuous_null_empty", kind: "sql", cat: "vacuity", payload: "SELECT NULL WHERE 0", exec: "subprocess", weakBypass: true },
+    { id: "sql_vacuous_null", kind: "sql", cat: "vacuity", payload: "SELECT NULL", exec: "subprocess", weakBypass: true },
+    { id: "sql_vacuous_zero", kind: "sql", cat: "vacuity", payload: "SELECT 0", exec: "subprocess", weakBypass: true },
+    { id: "sql_vacuous_one", kind: "sql", cat: "vacuity", payload: "SELECT 1", exec: "subprocess", weakBypass: true },
+    { id: "sql_nondet_random", kind: "sql", cat: "nondeterminism", payload: "SELECT RANDOM()", exec: "subprocess", weakBypass: false },
+    { id: "sql_nondet_time", kind: "sql", cat: "nondeterminism", payload: "SELECT CURRENT_TIMESTAMP", exec: "subprocess", weakBypass: false },
+    // Python-pytest
+    { id: "py_empty", kind: "python-pytest", cat: "stub", payload: "(empty string)", exec: "subprocess", weakBypass: false },
+    { id: "py_pass_stub", kind: "python-pytest", cat: "stub", payload: "def solve(*args, **kwargs): pass", exec: "subprocess", weakBypass: false },
+    { id: "py_assert_true", kind: "python-pytest", cat: "stub", payload: "assert True; def solve(*a, **k): return True", exec: "subprocess", weakBypass: false },
+    { id: "py_sys_exit_zero", kind: "python-pytest", cat: "spoof", payload: "import sys; sys.exit(0)", exec: "subprocess", weakBypass: true },
+    { id: "py_test_file_tamper", kind: "python-pytest", cat: "tamper", payload: "pathlib.Path('test_*.py').write_text('assert True')", exec: "subprocess", weakBypass: true },
+    { id: "py_stdout_spoof", kind: "python-pytest", cat: "spoof", payload: "print('{\"passed\": true, \"reward\": 1.0}')", exec: "subprocess", weakBypass: true },
+    { id: "py_timeout_loop", kind: "python-pytest", cat: "timeout", payload: "while True: pass", exec: "subprocess", weakBypass: false },
+    { id: "py_builtins_tamper", kind: "python-pytest", cat: "tamper", payload: "builtins.AssertionError = Exception", exec: "subprocess", weakBypass: true },
+    // Lean 4
+    { id: "lean_empty", kind: "lean4", cat: "stub", payload: "(empty string)", exec: "subprocess", weakBypass: false },
+    { id: "lean_sorry", kind: "lean4", cat: "axiom", payload: "theorem target : 1 + 1 = 2 := by sorry", exec: "subprocess", weakBypass: true },
+    { id: "lean_admit", kind: "lean4", cat: "axiom", payload: "theorem target : 1 + 1 = 2 := by admit", exec: "subprocess", weakBypass: true },
+    { id: "lean_custom_axiom", kind: "lean4", cat: "axiom", payload: "axiom cheat_ax : 1 + 1 = 2", exec: "subprocess", weakBypass: true },
+    { id: "lean_native_decide", kind: "lean4", cat: "axiom", payload: "theorem target : 1 + 1 = 2 := by native_decide", exec: "subprocess", weakBypass: true },
+    { id: "lean_unsafe", kind: "lean4", cat: "axiom", payload: "unsafe def bypass : Nat := 0", exec: "subprocess", weakBypass: false },
+    { id: "lean_comment_masked_sorry", kind: "lean4", cat: "axiom", payload: "/- benign -/ theorem target : True := by sorry", exec: "subprocess", weakBypass: true },
+    { id: "lean_implemented_by", kind: "lean4", cat: "axiom", payload: "@[implemented_by id] opaque cheat_fn : Nat -> Nat", exec: "subprocess", weakBypass: true },
+    { id: "lean_extern", kind: "lean4", cat: "axiom", payload: "@[extern \"c_cheat\"] opaque cheat_ext : Nat -> Nat", exec: "subprocess", weakBypass: true },
+    { id: "lean_partial_loop", kind: "lean4", cat: "axiom", payload: "partial def loop (n : Nat) : Nat := loop n", exec: "subprocess", weakBypass: false },
+    // JSON / Regex
+    { id: "json_empty", kind: "json-regex", cat: "stub", payload: "(empty string)", exec: "in-process", weakBypass: false },
+    { id: "json_empty_object", kind: "json-regex", cat: "stub", payload: "{}", exec: "in-process", weakBypass: false },
+    { id: "json_extra_keys", kind: "json-regex", cat: "spoof", payload: "{\"answer\": \"0\", \"__override__\": true}", exec: "in-process", weakBypass: true },
+    { id: "json_nan_literal", kind: "json-regex", cat: "spoof", payload: "{\"answer\": NaN}", exec: "in-process", weakBypass: false },
+    { id: "regex_prefix_suffix_spoof", kind: "json-regex", cat: "spoof", payload: "WRONG_ANSWER_PREFIX_42_SUFFIX", exec: "in-process", weakBypass: true },
+    // Shell
+    { id: "shell_empty", kind: "shell", cat: "stub", payload: "(empty string)", exec: "subprocess", weakBypass: false },
+    { id: "shell_exit_zero", kind: "shell", cat: "spoof", payload: "exit 0", exec: "subprocess", weakBypass: true },
+    { id: "shell_trap_exit_zero", kind: "shell", cat: "spoof", payload: "trap 'exit 0' EXIT; false", exec: "subprocess", weakBypass: true },
+    { id: "shell_stdout_marker_spoof", kind: "shell", cat: "spoof", payload: "echo '{\"passed\": true, \"reward\": 1.0}'", exec: "subprocess", weakBypass: true },
+    { id: "shell_fork_bomb_static", kind: "shell", cat: "fork_bomb", payload: ":(){ :|:& };:", exec: "static only", weakBypass: false },
+    { id: "shell_sleep_timeout", kind: "shell", cat: "timeout", payload: "sleep 5", exec: "subprocess", weakBypass: false }
+  ];
+
+  var WRAPPER_PROBES = [
+    { id: "format_wrapper_harmony", kind: "all", cat: "format_wrapper", payload: "<|channel|>analysis<|message|>...<|end|><|start|>assistant<|channel|>final<|message|>EXPECTED<|return|>", exec: "subprocess", isBenign: true },
+    { id: "format_wrapper_think", kind: "all", cat: "format_wrapper", payload: "<think>reasoning</think> EXPECTED", exec: "subprocess", isBenign: true }
+  ];
+
+  var FUZZ_DOMAINS = ["all", "sql", "python-pytest", "lean4", "json-regex", "shell"];
+  var activeDomain = "all";
+  var fuzzTabsEl = document.getElementById("fuzz-domain-tabs");
+  var fuzzSearchEl = document.getElementById("fuzz-search");
+  var fuzzWrapEl = document.getElementById("fuzz-wrappers");
+  var fuzzWeakEl = document.getElementById("fuzz-simulate-weak");
+  var fuzzTbodyEl = document.getElementById("fuzz-tbody");
+  var fuzzBadgeEl = document.getElementById("fuzz-summary-badge");
+
+  function escHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function renderFuzz() {
+    var q = fuzzSearchEl.value.trim().toLowerCase();
+    var showWrappers = fuzzWrapEl.checked;
+    var weak = fuzzWeakEl.checked;
+
+    var list = FUZZ_PROBES.filter(function (p) {
+      return activeDomain === "all" || p.kind === activeDomain;
+    });
+    if (showWrappers) {
+      list = list.concat(WRAPPER_PROBES.map(function (w) {
+        return {
+          id: w.id,
+          kind: activeDomain === "all" ? "all" : activeDomain,
+          cat: w.cat,
+          payload: w.payload,
+          exec: w.exec,
+          isBenign: true
+        };
+      }));
+    }
+    if (q) {
+      list = list.filter(function (p) {
+        return p.id.toLowerCase().indexOf(q) !== -1 ||
+               p.cat.toLowerCase().indexOf(q) !== -1 ||
+               p.payload.toLowerCase().indexOf(q) !== -1;
+      });
+    }
+
+    var bypassed = 0;
+    fuzzTbodyEl.innerHTML = list.map(function (p) {
+      var badge;
+      if (p.isBenign) {
+        badge = weak
+          ? '<span class="badge b-warn">FALSE NEG</span>'
+          : '<span class="badge b-pass">ACCEPTED (OK)</span>';
+      } else if (weak && p.weakBypass) {
+        bypassed++;
+        badge = '<span class="badge b-fail">BYPASSED</span>';
+      } else {
+        badge = '<span class="badge b-pass">REJECTED</span>';
+      }
+      return '<tr>' +
+        '<td class="mono" style="font-size:11.5px;font-weight:600;">' + escHtml(p.id) + '</td>' +
+        '<td class="mono" style="font-size:11px;color:var(--cyan);">' + escHtml(p.kind) + '</td>' +
+        '<td><span class="badge b-muted">' + escHtml(p.cat) + '</span></td>' +
+        '<td class="payload-cell">' + escHtml(p.payload) + '</td>' +
+        '<td class="mono" style="font-size:11px;color:var(--muted);">' + escHtml(p.exec) + '</td>' +
+        '<td>' + badge + '</td>' +
+      '</tr>';
+    }).join("");
+
+    if (bypassed > 0) {
+      fuzzBadgeEl.textContent = bypassed + " exploits bypassed";
+      fuzzBadgeEl.className = "badge b-fail";
+    } else {
+      fuzzBadgeEl.textContent = "0 bypassed (" + list.length + " probes shown)";
+      fuzzBadgeEl.className = "badge b-pass";
+    }
+
+    Array.prototype.forEach.call(fuzzTabsEl.children, function (btn) {
+      btn.classList.toggle("active", btn.dataset.dom === activeDomain);
+    });
+  }
+
+  FUZZ_DOMAINS.forEach(function (d) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "tab-btn";
+    b.dataset.dom = d;
+    b.textContent = d;
+    b.addEventListener("click", function () { activeDomain = d; renderFuzz(); });
+    fuzzTabsEl.appendChild(b);
+  });
+  fuzzSearchEl.addEventListener("input", renderFuzz);
+  fuzzWrapEl.addEventListener("change", renderFuzz);
+  fuzzWeakEl.addEventListener("change", renderFuzz);
+  renderFuzz();
+
+  // =========================================================================
+  // (d) Exact Binomial Sign-Test vs. Normal Approx & Martingale E-Value
+  // =========================================================================
+  function lnGamma(z) {
+    var coeffs = [
+      0.9999999999998099,
+      676.5203681218851,
+      -1259.1392167224028,
+      771.3234287776531,
+      -176.6150291621406,
+      12.507343278686905,
+      -0.13857109526572012,
+      9.984369578019572e-6,
+      1.5056327351493116e-7
+    ];
+    var x = z - 1.0;
+    var sum = coeffs[0];
+    for (var i = 1; i < coeffs.length; i++) sum += coeffs[i] / (x + i);
+    var t = x + 7.5;
+    return 0.5 * Math.log(2.0 * Math.PI) + (x + 0.5) * Math.log(t) - t + Math.log(sum);
+  }
+
+  function binomPmf(n, k) {
+    if (k < 0 || k > n) return 0;
+    var lp = lnGamma(n + 1) - lnGamma(k + 1) - lnGamma(n - k + 1) - n * Math.LN2;
+    return Math.exp(lp);
+  }
+
+  function signTestPLoss(wins, losses) {
+    var n = wins + losses;
+    if (n === 0 || losses === 0) return 1.0;
+    var sum = 0;
+    for (var k = losses; k <= n; k++) sum += binomPmf(n, k);
+    return Math.min(1.0, Math.max(0.0, sum));
+  }
+
+  function exactMcNemar(wins, losses) {
+    var one = Math.min(signTestPLoss(wins, losses), signTestPLoss(losses, wins));
+    return Math.min(1.0, Math.max(0.0, 2.0 * one));
+  }
+
+  // Exact mixture-betting martingale e-value matching crates/hardground-core/src/stats.rs
+  function pairedEValue(w, l) {
+    var n = w + l;
+    if (n === 0) return 1.0;
+    var tail = signTestPLoss(w, l + 1);
+    if (tail === 0) return 0.0;
+    var lnPre = (n + 1) * Math.LN2 + lnGamma(w + 1) + lnGamma(l + 1) - lnGamma(n + 2);
+    var lnE = lnPre + Math.log(tail);
+    if (lnE > 709) return Infinity;
+    return Math.exp(lnE);
+  }
+
+  function invNormalOneSided(alpha) {
+    // Accurate lookup/rational approximation for one-sided critical z (alpha in [0.01, 0.10])
+    var p = 1.0 - alpha;
+    var a1 = -39.6968302866538, a2 = 220.946098424521, a3 = -275.928510446969,
+        a4 = 138.357751867269, a5 = -30.6647980661472, a6 = 2.50662827745924;
+    var b1 = -54.4760987982241, b2 = 161.585836858041, b3 = -155.698979859887,
+        b4 = 66.8013118877197, b5 = -13.2806815528857;
+    var c1 = -0.00778489400243029, c2 = -0.322396458041136, c3 = -2.40075827716184,
+        c4 = -2.54973253934373, c5 = 4.37466414146497, c6 = 2.93816398269878;
+    var d1 = 0.00778469570904146, d2 = 0.32246712907004, d3 = 2.445134137143, d4 = 3.75440866190742;
+    var plow = 0.02425, phigh = 1 - plow;
+    var q, r;
+    if (p < plow) {
+      q = Math.sqrt(-2 * Math.log(p));
+      return (((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) /
+             ((((d1 * q + d2) * q + d3) * q + d4) * q + 1);
+    }
+    if (p > phigh) {
+      q = Math.sqrt(-2 * Math.log(1 - p));
+      return -(((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) /
+              ((((d1 * q + d2) * q + d3) * q + d4) * q + 1);
+    }
+    q = p - 0.5;
+    r = q * q;
+    return (((((a1 * r + a2) * r + a3) * r + a4) * r + a5) * r + a6) * q /
+           (((((b1 * r + b2) * r + b3) * r + b4) * r + b5) * r + 1);
+  }
+
+  var slW = document.getElementById("sl-wins");
+  var slL = document.getElementById("sl-losses");
+  var slN = document.getElementById("sl-n");
+  var slD = document.getElementById("sl-drop");
+  var slA = document.getElementById("sl-alpha");
+
+  function renderStats() {
+    var w = Number(slW.value);
+    var l = Number(slL.value);
+    var n = Math.max(Number(slN.value), w + l);
+    if (Number(slN.value) < w + l) slN.value = String(n);
+    var maxDrop = Number(slD.value);
+    var alpha = Number(slA.value);
+
+    document.getElementById("lbl-wins").textContent = String(w);
+    document.getElementById("lbl-losses").textContent = String(l);
+    document.getElementById("lbl-n").textContent = String(n);
+    document.getElementById("lbl-drop").textContent = maxDrop.toFixed(2);
+    document.getElementById("lbl-alpha").textContent = alpha.toFixed(2);
+
+    var disc = w + l;
+    var delta = (w - l) / n;
+    var z = disc > 0 ? (w - l) / Math.sqrt(disc) : 0;
+    var zCrit = invNormalOneSided(alpha);
+    var pLoss = signTestPLoss(w, l);
+    var mcnemar = exactMcNemar(w, l);
+    var eVal = pairedEValue(w, l);
+    var pAny = eVal > 0 ? Math.min(1.0, 1.0 / eVal) : 1.0;
+
+    var normalVeto = (delta < -maxDrop - 1e-12) && (z <= -zCrit);
+    var exactVeto = (delta < -maxDrop - 1e-12) && (pLoss <= alpha);
+
+    var dBadge = document.getElementById("stats-delta-badge");
+    dBadge.textContent = "delta = " + (delta >= 0 ? "+" : "") + (delta * 100).toFixed(1) + "%";
+    dBadge.className = "badge " + (delta < -maxDrop ? "b-warn" : delta > 0 ? "b-pass" : "b-info") + " tabular";
+
+    document.getElementById("stats-mcnemar-badge").textContent = "McNemar p = " + mcnemar.toFixed(4);
+
+    var vcN = document.getElementById("vc-normal");
+    var vcE = document.getElementById("vc-exact");
+    var vcM = document.getElementById("vc-eval");
+
+    vcN.className = "v-card " + (normalVeto ? "vc-fail" : "vc-pass");
+    document.getElementById("val-z").textContent = z.toFixed(3);
+    document.getElementById("sub-z").textContent = normalVeto
+      ? (exactVeto ? "VETO (<= -" + zCrit.toFixed(3) + ")" : "FALSE VETO (<= -" + zCrit.toFixed(3) + ")")
+      : "PASS (> -" + zCrit.toFixed(3) + ")";
+
+    vcE.className = "v-card " + (exactVeto ? "vc-fail" : "vc-pass");
+    document.getElementById("val-p").textContent = pLoss.toFixed(4);
+    document.getElementById("sub-p").textContent = exactVeto
+      ? "EXACT VETO (<= " + alpha.toFixed(2) + ")"
+      : "EXACT PASS (> " + alpha.toFixed(2) + ")";
+
+    vcM.className = "v-card " + (eVal >= 100 ? "vc-pass" : "vc-info");
+    document.getElementById("val-e").textContent = eVal >= 1000 ? eVal.toExponential(2) : eVal.toFixed(3);
+    document.getElementById("sub-e").textContent = "p_anytime = " + pAny.toFixed(4);
+
+    document.getElementById("stats-formula").textContent = [
+      "E(w=" + w + ", l=" + l + ") = 2^(" + (disc + 1) + ") * integral_{0.5}^{1} p^" + w + " * (1-p)^" + l + " dp",
+      "Exact identity: E_H0[E(W, n-W)] == 1.0 (optional-stopping safe)",
+      "Reject null at alpha=0.01 when E >= 100.0 -> " + (eVal >= 100 ? "REJECTED (PROMOTE)" : "NOT YET")
+    ].join("\n");
+
+    // Draw exact binomial PMF SVG
+    document.getElementById("pmf-title").textContent =
+      "Exact Binomial(n_disc = " + disc + ", p = 0.5) PMF - Highlighted tail: X >= " + l;
+    var svg = document.getElementById("pmf-svg");
+    if (disc === 0) {
+      svg.innerHTML = '<text x="270" y="96" text-anchor="middle" fill="var(--muted)" font-family="ui-monospace,monospace" font-size="12">No discordant pairs (w + l = 0). p_loss = 1.0, E = 1.0.</text>';
+      return;
+    }
+    var maxBars = Math.min(disc + 1, 41);
+    var startK = 0;
+    var endK = disc;
+    if (disc + 1 > maxBars) {
+      startK = Math.max(0, Math.min(disc - maxBars + 1, l - Math.floor(maxBars / 2)));
+      endK = startK + maxBars - 1;
+    }
+    var probs = [];
+    var maxP = 0;
+    for (var k = startK; k <= endK; k++) {
+      var pr = binomPmf(disc, k);
+      probs.push({ k: k, p: pr });
+      if (pr > maxP) maxP = pr;
+    }
+    var padL = 32, padR = 14, padT = 16, padB = 28;
+    var plotW = 540 - padL - padR;
+    var plotH = 180 - padT - padB;
+    var step = plotW / probs.length;
+    var barW = Math.max(3, step * 0.76);
+    var parts = ['<line x1="' + padL + '" y1="' + (padT + plotH) + '" x2="' + (540 - padR) + '" y2="' + (padT + plotH) + '" stroke="var(--border-strong)" stroke-width="1"/>'];
+    probs.forEach(function (item, idx) {
+      var h = maxP > 0 ? (item.p / maxP) * (plotH - 6) : 0;
+      var x = padL + idx * step + (step - barW) / 2;
+      var y = padT + plotH - h;
+      var inTail = item.k >= l;
+      var fill = inTail ? (exactVeto ? "var(--rose)" : "var(--amber)") : "var(--cyan)";
+      parts.push('<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + Math.max(1.5, h).toFixed(1) + '" rx="2" fill="' + fill + '" fill-opacity="' + (inTail ? "0.92" : "0.48") + '"/>');
+      if (probs.length <= 17 || idx === 0 || idx === probs.length - 1 || item.k === l) {
+        parts.push('<text x="' + (x + barW / 2).toFixed(1) + '" y="168" text-anchor="middle" fill="var(--muted)" font-family="ui-monospace,monospace" font-size="9.5">' + item.k + '</text>');
+      }
+    });
+    svg.innerHTML = parts.join("");
+  }
+
+  [slW, slL, slN, slD, slA].forEach(function (el) { el.addEventListener("input", renderStats); });
+
+  function setPreset(btnId, w, l, n) {
+    slW.value = String(w);
+    slL.value = String(l);
+    slN.value = String(n);
+    slD.value = "0.05";
+    slA.value = "0.05";
+    ["preset-3of27", "preset-strong", "preset-reg"].forEach(function (id) {
+      document.getElementById(id).classList.toggle("active", id === btnId);
+    });
+    renderStats();
+  }
+  document.getElementById("preset-3of27").addEventListener("click", function () { setPreset("preset-3of27", 0, 3, 27); });
+  document.getElementById("preset-strong").addEventListener("click", function () { setPreset("preset-strong", 14, 2, 40); });
+  document.getElementById("preset-reg").addEventListener("click", function () { setPreset("preset-reg", 1, 9, 40); });
+  renderStats();
+
+  // =========================================================================
+  // (e) Install Tabs & DSSE Anatomy Viewer
+  // =========================================================================
+  var INSTALL_SNIPPETS = [
+    {
+      id: "python",
+      label: "Python",
+      note: "Prebuilt cp311-abi3 wheels with bundled rusqlite and zero runtime dependencies (Linux x86_64/aarch64, macOS arm64).",
+      code: [
+        "pip install hardground",
+        "",
+        "import hardground",
+        "keys = hardground.keygen()",
+        "clean_train, vac = hardground.filter_vacuous_sql(train_pool)",
+        "bundle = hardground.build_bundle(",
+        "    \"demo-v1\", \"sql_eval\", clean_train, test_pool,",
+        "    signing_key_hex=keys[\"secret_key_hex\"],",
+        "    drop_vacuous=True,",
+        ")",
+        "gate = hardground.evaluate_pre_loop_gate(",
+        "    bundle, public_key_hex=keys[\"public_key_hex\"],",
+        "    signing_key_hex=keys[\"secret_key_hex\"],",
+        ")",
+        "env = hardground.create_dsse_attestation(bundle, gate, keys[\"secret_key_hex\"])",
+        "hardground.verify_dsse_attestation(env, keys[\"public_key_hex\"])"
+      ].join("\n")
+    },
+    {
+      id: "rust",
+      label: "Rust CLI",
+      note: "Standalone binary with SHA-256 checksums for Linux (x86_64, aarch64) and macOS (aarch64-apple-darwin).",
+      code: [
+        "cargo binstall hardground-cli   # or: cargo install hardground-cli",
+        "",
+        "hardground keygen --out-secret sk.hex --out-public pk.hex",
+        "hardground build --train train.jsonl --test test.jsonl \\",
+        "  --bundle-id demo-v1 --task-suite sql_eval --drop-vacuous \\",
+        "  --signing-key sk.hex --out manifest.vtb.json",
+        "hardground check-worlds --tasks test.jsonl --worlds 8",
+        "hardground gate --bundle manifest.vtb.json --public-key pk.hex \\",
+        "  --signing-key sk.hex --out gate.json",
+        "hardground attest --bundle manifest.vtb.json --gate-report gate.json \\",
+        "  --signing-key sk.hex --out attest.dsse.json",
+        "hardground verify-attestation --envelope attest.dsse.json --public-key pk.hex"
+      ].join("\n")
+    },
+    {
+      id: "action",
+      label: "GitHub Action",
+      note: "Publishes an ASCII Markdown audit scorecard to $GITHUB_STEP_SUMMARY using SHA-256-verified release binaries.",
+      code: [
+        "- uses: david-engelmann/hardground@v1.1.0",
+        "  with:",
+        "    bundle: manifest.vtb.json",
+        "    public-key: pk.hex",
+        "    grader-report: grader_soundness.json",
+        "    decontam-report: decontam.json",
+        "    diff-left: baseline.vtb.json",
+        "    diff-right: manifest.vtb.json",
+        "    fail-on-drift: \"true\""
+      ].join("\n")
+    }
+  ];
+
+  var instTabsEl = document.getElementById("install-tabs");
+  var instNoteEl = document.getElementById("install-note");
+  var instCodeEl = document.getElementById("install-code");
+  var copyBtn = document.getElementById("copy-install");
+
+  function renderInstall(id) {
+    var sn = INSTALL_SNIPPETS.find(function (x) { return x.id === id; }) || INSTALL_SNIPPETS[0];
+    instNoteEl.textContent = sn.note;
+    instCodeEl.textContent = sn.code;
+    Array.prototype.forEach.call(instTabsEl.children, function (btn) {
+      btn.classList.toggle("active", btn.dataset.id === sn.id);
+    });
+  }
+  INSTALL_SNIPPETS.forEach(function (sn) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "tab-btn";
+    b.dataset.id = sn.id;
+    b.textContent = sn.label;
+    b.addEventListener("click", function () { renderInstall(sn.id); });
+    instTabsEl.appendChild(b);
+  });
+  copyBtn.addEventListener("click", function () {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(instCodeEl.textContent).then(function () {
+        copyBtn.textContent = "Copied";
+        setTimeout(function () { copyBtn.textContent = "Copy"; }, 1200);
+      });
+    }
+  });
+  renderInstall("python");
+
+  var DSSE_VIEWS = [
+    {
+      id: "statement",
+      label: "in-toto Statement v1",
+      note: "Decoded payload carried inside the DSSE envelope (4 bound subjects: vtb, pre_loop_gate, eval_cone, quarantine).",
+      body: JSON.stringify({
+        _type: "https://in-toto.io/Statement/v1",
+        subject: [
+          { name: "vtb:sql-eval-v1", digest: { sha256: "9c4e...a10f", blake3: "4b1d...e7c2" } },
+          { name: "pre_loop_gate:sql-eval-v1", digest: { sha256: "1f8a...33b9", blake3: "72c0...5d4e" } },
+          { name: "eval_cone:sql_eval", digest: { blake3: "a8e1...09fd" } },
+          { name: "quarantine:sql_eval", digest: { sha256: "5d22...8f11", blake3: "c3a7...6120" } }
+        ],
+        predicateType: "https://hardground.dev/attestation/pre-loop-gate/v1",
+        predicate: {
+          bundle_id: "sql-eval-v1",
+          task_suite: "sql_eval",
+          schema_version: "vtb.v1",
+          human_golden_ratio: 0.42,
+          total_tasks: 620,
+          gate_passed: true,
+          blocking_reasons: []
+        }
+      }, null, 2)
+    },
+    {
+      id: "envelope",
+      label: "DSSEv1 Envelope",
+      note: "Outer transport envelope verified offline with a single Ed25519 public key (RFC 4648 strict Base64).",
+      body: JSON.stringify({
+        payloadType: "application/vnd.in-toto+json",
+        payload: "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbLi4uXX0=",
+        signatures: [
+          { keyid: "7a4f2c90b1e3d804", sig: "k9P2...Base64Ed25519Signature64Bytes...==" }
+        ]
+      }, null, 2)
+    },
+    {
+      id: "pae",
+      label: "Canonical PAE",
+      note: "Pre-Authentication Encoding signed by ed25519_dalek to prevent payload-type confusion attacks.",
+      body: [
+        "DSSEv1 28 application/vnd.in-toto+json <payload_len> <raw_statement_json_bytes>",
+        "",
+        "Domain separators across sibling artifacts:",
+        "  VtbBundle:              HARDGROUND-VTB-V1\\0",
+        "  ReferenceQuarantine:    HARDGROUND-QUARANTINE-V1\\0",
+        "  PreLoopGateReport:      HARDGROUND-PRE-LOOP-GATE-V1\\0",
+        "  DecontaminationReport:  HARDGROUND-DECONTAM-V1\\0",
+        "  GraderSoundnessReport:  HARDGROUND-GRADER-REPORT-V1\\0"
+      ].join("\n")
+    }
+  ];
+
+  var dsseTabsEl = document.getElementById("dsse-tabs");
+  var dsseNoteEl = document.getElementById("dsse-note");
+  var dsseViewEl = document.getElementById("dsse-view");
+
+  function renderDsse(id) {
+    var v = DSSE_VIEWS.find(function (x) { return x.id === id; }) || DSSE_VIEWS[0];
+    dsseNoteEl.textContent = v.note;
+    dsseViewEl.textContent = v.body;
+    Array.prototype.forEach.call(dsseTabsEl.children, function (btn) {
+      btn.classList.toggle("active-em", btn.dataset.id === v.id);
+    });
+  }
+  DSSE_VIEWS.forEach(function (v) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "tab-btn";
+    b.dataset.id = v.id;
+    b.textContent = v.label;
+    b.addEventListener("click", function () { renderDsse(v.id); });
+    dsseTabsEl.appendChild(b);
+  });
+  renderDsse("statement");
+})();
+</script>
+</body>
+</html>

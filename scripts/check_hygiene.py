@@ -28,7 +28,7 @@ SKIP_DIRS = {
 }
 
 SKIP_CONTENT_FILES = {"Cargo.lock"}
-SKIP_BINARY_EXTS = (".so", ".pyd", ".dylib", ".dll")
+SKIP_BINARY_EXTS = (".so", ".pyd", ".dylib", ".dll", ".jpg", ".jpeg", ".png")
 
 
 def main() -> int:

@@ -1,0 +1,7 @@
+{
+  "name": "hardground-durer",
+  "compatibility_date": "2026-12-28",
+  "assets": { "directory": "./site" },
+  "observability": { "enabled": true, "traces": { "enabled": true } },
+  "routes": [{ "pattern": "hardground.durer.online", "custom_domain": true }]
+}

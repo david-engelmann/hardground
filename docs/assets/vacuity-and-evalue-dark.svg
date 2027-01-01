@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" role="img" aria-label="hardground SQL vacuity funnel, 8-world equivalence, and exact sign-test comparison">
+  <defs>
+    <linearGradient id="bg-v" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#090d14"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1120" height="460" rx="14" fill="url(#bg-v)" stroke="#30363d" stroke-width="1"/>
+
+  <text x="36" y="38" fill="#f1f5f9" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="16" font-weight="700">Empirical Failure Modes Eliminated Before Training Starts</text>
+  <text x="36" y="58" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5">December 2026 audit figures: vacuous SQL drop, bad-ref quarantine, 8-world check, and exact binomial sign test</text>
+
+  <!-- Panel A: Upstream Task Attrition Funnel -->
+  <rect x="36" y="84" width="510" height="340" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="56" y="112" fill="#f59e0b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="700">A. UPSTREAM TEXT-TO-SQL FILTERING FUNNEL</text>
+  <text x="56" y="131" fill="#8b949e" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12">Out of 100 raw executable SQL rows, only ~62 survive clean audit.</text>
+
+  <!-- Bar 1: Raw 100% -->
+  <text x="56" y="170" fill="#cbd5e1" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">Raw upstream SQL pool</text>
+  <text x="526" y="170" text-anchor="end" fill="#e2e8f0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="700">100.0%</text>
+  <rect x="56" y="178" width="470" height="24" rx="5" fill="#1f2937"/>
+  <rect x="56" y="178" width="470" height="24" rx="5" fill="#334155"/>
+
+  <!-- Bar 2: After 27% vacuous drop = 73% -->
+  <text x="56" y="226" fill="#cbd5e1" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">After --drop-vacuous (rusqlite)</text>
+  <text x="526" y="226" text-anchor="end" fill="#fb7185" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="700">-27.0% vacuous</text>
+  <rect x="56" y="234" width="470" height="24" rx="5" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <rect x="56" y="234" width="343" height="24" rx="5" fill="#22d3ee" fill-opacity="0.85"/>
+  <rect x="399" y="234" width="127" height="24" rx="5" fill="#f43f5e" fill-opacity="0.35" stroke="#f43f5e" stroke-dasharray="4 3" stroke-width="1"/>
+  <text x="228" y="250" text-anchor="middle" fill="#090d14" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10.5" font-weight="700">73.0% non-vacuous</text>
+
+  <!-- Bar 3: After 15% bad-ref quarantine of remaining 73% -> 62.05% -->
+  <text x="56" y="282" fill="#cbd5e1" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">After --quarantine (15% of non-vacuous)</text>
+  <text x="526" y="282" text-anchor="end" fill="#fbbf24" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="700">-11.0% bad ref</text>
+  <rect x="56" y="290" width="470" height="24" rx="5" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <rect x="56" y="290" width="292" height="24" rx="5" fill="#10b981"/>
+  <rect x="348" y="290" width="51" height="24" rx="4" fill="#f59e0b" fill-opacity="0.4" stroke="#f59e0b" stroke-dasharray="4 3" stroke-width="1"/>
+  <text x="202" y="306" text-anchor="middle" fill="#042419" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10.5" font-weight="700">~62.1% verified</text>
+
+  <!-- 8-world mini strip -->
+  <rect x="56" y="334" width="470" height="72" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <text x="72" y="355" fill="#22d3ee" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10.5" font-weight="700">8-WORLD EQUIVALENCE (orig + 8 randomized SQLite worlds)</text>
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">
+    <rect x="72" y="366" width="44" height="28" rx="4" fill="#06281e" stroke="#10b981"/><text x="94" y="384" fill="#34d399">W0</text>
+    <rect x="122" y="366" width="44" height="28" rx="4" fill="#06281e" stroke="#10b981"/><text x="144" y="384" fill="#34d399">W1</text>
+    <rect x="172" y="366" width="44" height="28" rx="4" fill="#06281e" stroke="#10b981"/><text x="194" y="384" fill="#34d399">W2</text>
+    <rect x="222" y="366" width="44" height="28" rx="4" fill="#06281e" stroke="#10b981"/><text x="244" y="384" fill="#34d399">W3</text>
+    <rect x="272" y="366" width="44" height="28" rx="4" fill="#06281e" stroke="#10b981"/><text x="294" y="384" fill="#34d399">W4</text>
+    <rect x="322" y="366" width="44" height="28" rx="4" fill="#06281e" stroke="#10b981"/><text x="344" y="384" fill="#34d399">W5</text>
+    <rect x="372" y="366" width="44" height="28" rx="4" fill="#06281e" stroke="#10b981"/><text x="394" y="384" fill="#34d399">W6</text>
+    <rect x="422" y="366" width="44" height="28" rx="4" fill="#06281e" stroke="#10b981"/><text x="444" y="384" fill="#34d399">W7</text>
+    <rect x="472" y="366" width="44" height="28" rx="4" fill="#06281e" stroke="#10b981"/><text x="494" y="384" fill="#34d399">W8</text>
+  </g>
+
+  <!-- Panel B: Exact Binomial Sign Test vs Normal Approx (3 of 27) -->
+  <rect x="574" y="84" width="510" height="340" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="594" y="112" fill="#10b981" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11" font-weight="700">B. EXACT SIGN TEST vs. NORMAL APPROX (3 LOSSES / 27 ITEMS)</text>
+  <text x="594" y="131" fill="#8b949e" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12">With 0 wins and 3 losses, normal z falsely vetoes at alpha = 0.05.</text>
+
+  <!-- Two comparison cards -->
+  <rect x="594" y="154" width="228" height="122" rx="8" fill="#1f1116" stroke="#f43f5e" stroke-opacity="0.6" stroke-width="1"/>
+  <text x="610" y="178" fill="#fb7185" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10.5" font-weight="700">NAIVE NORMAL Z-SCORE</text>
+  <text x="610" y="212" fill="#fecdd3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="24" font-weight="700">z = -1.732</text>
+  <text x="610" y="236" fill="#fda4af" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">cutoff: -1.645 (alpha 0.05)</text>
+  <rect x="610" y="248" width="110" height="20" rx="4" fill="#881337"/>
+  <text x="665" y="262" text-anchor="middle" fill="#ffe4e6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10" font-weight="700">FALSE VETO</text>
+
+  <rect x="836" y="154" width="228" height="122" rx="8" fill="#062219" stroke="#10b981" stroke-opacity="0.7" stroke-width="1"/>
+  <text x="852" y="178" fill="#34d399" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10.5" font-weight="700">EXACT BINOMIAL (u128)</text>
+  <text x="852" y="212" fill="#d1fae5" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="24" font-weight="700">p = 0.125</text>
+  <text x="852" y="236" fill="#6ee7b7" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11">(1/2)^3 = 1/8 &gt; 0.05</text>
+  <rect x="852" y="248" width="110" height="20" rx="4" fill="#065f46"/>
+  <text x="907" y="262" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10" font-weight="700">EXACT PASS</text>
+
+  <!-- Anytime-Valid Martingale E-Value Card -->
+  <rect x="594" y="294" width="470" height="112" rx="8" fill="#0d1117" stroke="#22d3ee" stroke-opacity="0.45" stroke-width="1"/>
+  <text x="612" y="318" fill="#22d3ee" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10.5" font-weight="700">ANYTIME-VALID MIXTURE-BETTING E-VALUE (hardground promote)</text>
+  <text x="612" y="344" fill="#e2e8f0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">E(w, l) = 2^(n+1) * int_{0.5}^{1} p^w (1 - p)^l dp</text>
+  <text x="612" y="368" fill="#94a3b8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10.5">Exact identity: E_H0[E(W, n - W)] == 1.0 for every n &gt;= 0</text>
+  <text x="612" y="390" fill="#34d399" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10">Optional-stopping safe: reject at E &gt;= 1 / alpha (E &gt;= 100, a=0.01)</text>
+</svg>

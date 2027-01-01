@@ -6,7 +6,7 @@ Training and evaluating agents with Reinforcement Learning with Verifiable Rewar
 
 ## Empirical Failure Modes It Prevents
 
-Every core check in `hardground v1.0.0` addresses a concrete failure observed in continual RLVR and executable benchmark runs (December 2026):
+Every core check in `hardground v1.1.0` addresses a concrete failure observed in continual RLVR and executable benchmark runs (December 2026):
 
 1. **27% vacuous SQL rows.**
    Roughly 27% of upstream executable text-to-SQL rows can be passed by a constant query that ignores the question (`SELECT NULL WHERE 0`, `SELECT NULL`, `SELECT 0`, `SELECT 1`), because the reference result is empty, all-NULL, or a lone `0` or `1`.
@@ -40,4 +40,10 @@ Measured on Apple Silicon (`arm64`, release profile, `cargo run --release -p har
 
 - **Zero LLM / PyTorch / Python runtime dependencies.** Both the Rust CLI and the `cp311-abi3` Python wheel embed SQLite via bundled `rusqlite` and ship with zero runtime dependencies.
 - **Fail-closed cryptography.** Dual SHA-256 + BLAKE3 digests, domain-separated BLAKE3 Merkle roots, Ed25519 signatures, and RFC 4648 DSSE `in-toto` envelopes verify completely offline.
-- **Bit-exact backwards compatibility.** Frozen `v0.4.0` bundles, grader soundness reports, and eval cones verify unmodified under `v1.0.0`, and Durer's 8-field `SplitManifest` `manifest_sha256` payload is preserved verbatim.
+- **Bit-exact backwards compatibility.** Frozen `v0.4.0` bundles, grader soundness reports, and eval cones verify unmodified under `v1.1.0`, and Durer's 8-field `SplitManifest` `manifest_sha256` payload is preserved verbatim.
+
+## Further Reading
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) - VTB v1 schema, hashing, LSH, bundled SQLite worlds, and DSSE layout.
+- [PRE_LOOP_GATE_GUIDE.md](PRE_LOOP_GATE_GUIDE.md) - Operator workflow from raw data to CI gating and trainer exports.
+- [STATISTICAL_GATES.md](STATISTICAL_GATES.md) - Exact sign-test retention, McNemar, and anytime-valid martingale e-values.
