@@ -30,7 +30,9 @@ from hardground import (
 )
 
 
-def _sql_task(tid: str, prompt: str, ref_sql: str, schema: str, *, human: bool) -> dict[str, object]:
+def _sql_task(
+    tid: str, prompt: str, ref_sql: str, schema: str, *, human: bool
+) -> dict[str, object]:
     return {
         "id": tid,
         "domain": "sql",
@@ -62,15 +64,24 @@ def main() -> None:
         _sql_task(
             "tr_orders",
             "Compute total revenue per region for settled orders in year 2026.",
-            "SELECT region, SUM(amount_cents) FROM settled_orders WHERE year = 2026 GROUP BY region",
-            "CREATE TABLE settled_orders (id INTEGER, region TEXT, amount_cents INTEGER, year INTEGER);"
-            "INSERT INTO settled_orders VALUES (1, 'us', 4200, 2026), (2, 'eu', 3100, 2026);",
+            (
+                "SELECT region, SUM(amount_cents) FROM settled_orders "
+                "WHERE year = 2026 GROUP BY region"
+            ),
+            (
+                "CREATE TABLE settled_orders "
+                "(id INTEGER, region TEXT, amount_cents INTEGER, year INTEGER);"
+                "INSERT INTO settled_orders VALUES (1, 'us', 4200, 2026), (2, 'eu', 3100, 2026);"
+            ),
             human=True,
         ),
         _sql_task(
             "tr_sensors",
             "List sensor identifiers whose peak temperature exceeded 85 Celsius.",
-            "SELECT sensor_id, MAX(temp_c) FROM telemetry_readings GROUP BY sensor_id HAVING MAX(temp_c) > 85",
+            (
+                "SELECT sensor_id, MAX(temp_c) FROM telemetry_readings "
+                "GROUP BY sensor_id HAVING MAX(temp_c) > 85"
+            ),
             "CREATE TABLE telemetry_readings (sensor_id TEXT, temp_c REAL);"
             "INSERT INTO telemetry_readings VALUES ('s1', 91.5), ('s2', 64.0);",
             human=True,
@@ -106,7 +117,10 @@ def main() -> None:
         _sql_task(
             "te_patients",
             "Report average diastolic pressure per clinic cohort for active visits.",
-            "SELECT cohort, AVG(diastolic_mmhg) FROM clinic_visits WHERE active = 1 GROUP BY cohort",
+            (
+                "SELECT cohort, AVG(diastolic_mmhg) FROM clinic_visits "
+                "WHERE active = 1 GROUP BY cohort"
+            ),
             "CREATE TABLE clinic_visits (cohort TEXT, diastolic_mmhg INTEGER, active INTEGER);"
             "INSERT INTO clinic_visits VALUES ('cA', 78, 1), ('cB', 82, 1);",
             human=True,
@@ -155,9 +169,15 @@ def main() -> None:
         _sql_task(
             "te_near_dup",
             "Compute total revenue per region for settled orders in year 2026 please.",
-            "SELECT region, SUM(amount_cents) FROM settled_orders WHERE year = 2026 GROUP BY region",
-            "CREATE TABLE settled_orders (id INTEGER, region TEXT, amount_cents INTEGER, year INTEGER);"
-            "INSERT INTO settled_orders VALUES (1, 'us', 4200, 2026);",
+            (
+                "SELECT region, SUM(amount_cents) FROM settled_orders "
+                "WHERE year = 2026 GROUP BY region"
+            ),
+            (
+                "CREATE TABLE settled_orders "
+                "(id INTEGER, region TEXT, amount_cents INTEGER, year INTEGER);"
+                "INSERT INTO settled_orders VALUES (1, 'us', 4200, 2026);"
+            ),
             human=True,
         )
     ]
